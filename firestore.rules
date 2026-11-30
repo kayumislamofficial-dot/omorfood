@@ -69,6 +69,20 @@ service cloud.firestore {
       );
     }
 
+    function isManagerOrHigher() {
+      return isAdmin() || (
+        isAuthorizedDevice()
+        && get(/databases/$(database)/documents/authorizedEmails/$(userEmail())).data.role == 'manager'
+      );
+    }
+
+    function isEditorOrHigher() {
+      return isManagerOrHigher() || (
+        isAuthorizedDevice()
+        && get(/databases/$(database)/documents/authorizedEmails/$(userEmail())).data.role in ['editor', 'staff']
+      );
+    }
+
     // -------------------------------------------------------------------------
     // Validation Blueprints
     // -------------------------------------------------------------------------
@@ -150,22 +164,33 @@ service cloud.firestore {
         && data.newSellingPrice is number && data.newSellingPrice >= 0 && data.newSellingPrice <= 10000000
         && data.changedByStaffId is string && isValidId(data.changedByStaffId)
         && data.changedByName is string && data.changedByName.size() >= 1 && data.changedByName.size() <= 80
-        && data.changedByRole in ['admin', 'staff']
+        && data.changedByRole in ['owner', 'admin', 'manager', 'editor', 'viewer', 'staff']
         && data.createdAt is timestamp
         && data.createdBy is string && isValidId(data.createdBy);
     }
 
     function isValidStaff(data) {
-      return data.keys().hasAll(['name', 'role', 'pinHash', 'pinSalt', 'isActive', 'createdAt', 'updatedAt', 'createdBy'])
-        && data.keys().hasOnly(['name', 'role', 'pinHash', 'pinSalt', 'isActive', 'createdAt', 'updatedAt', 'createdBy'])
+      return data.keys().hasAll(['name', 'staffCode', 'role', 'isActive', 'createdAt', 'updatedAt', 'createdBy'])
+        && data.keys().hasOnly(['name', 'staffCode', 'role', 'pinHash', 'pinSalt', 'isActive', 'createdAt', 'updatedAt', 'createdBy'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
-        && data.role in ['admin', 'staff']
-        && data.pinHash is string && data.pinHash.size() >= 64 && data.pinHash.size() <= 128 && data.pinHash.matches('^[a-f0-9]+$')
-        && data.pinSalt is string && data.pinSalt.size() >= 16 && data.pinSalt.size() <= 64 && data.pinSalt.matches('^[a-f0-9]+$')
+        && data.staffCode is string && data.staffCode.size() >= 1 && data.staffCode.size() <= 40
+        && data.role in ['viewer', 'editor', 'manager', 'admin', 'staff']
+        && (!('pinHash' in data) || (data.pinHash is string && data.pinHash.size() <= 128 && (data.pinHash == '' || data.pinHash.matches('^[a-f0-9]+$'))))
+        && (!('pinSalt' in data) || (data.pinSalt is string && data.pinSalt.size() <= 64 && (data.pinSalt == '' || data.pinSalt.matches('^[a-f0-9]+$'))))
         && data.isActive is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.createdBy is string && isValidId(data.createdBy);
+    }
+
+    function isValidOwnerAuth(data) {
+      return data.keys().hasAll(['username', 'passHash', 'passSalt', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['username', 'passHash', 'passSalt', 'updatedAt', 'updatedBy'])
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 60
+        && data.passHash is string && data.passHash.size() >= 64 && data.passHash.size() <= 128 && data.passHash.matches('^[a-f0-9]+$')
+        && data.passSalt is string && data.passSalt.size() >= 16 && data.passSalt.size() <= 64 && data.passSalt.matches('^[a-f0-9]+$')
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && isValidId(data.updatedBy);
     }
 
     function isValidAuthorizedEmail(data, emailId) {
@@ -173,7 +198,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['email', 'label', 'role', 'isActive', 'createdAt', 'updatedAt', 'createdBy'])
         && data.email is string && data.email.size() >= 5 && data.email.size() <= 160 && data.email == emailId
         && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
-        && data.role in ['admin', 'staff']
+        && data.role in ['viewer', 'editor', 'manager', 'admin', 'staff']
         && data.isActive is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
@@ -182,13 +207,94 @@ service cloud.firestore {
 
     function isValidStoreSettings(data) {
       return data.keys().hasAll(['storeName', 'storeAddress', 'storePhones', 'hidePurchasePriceForStaff', 'updatedAt', 'updatedBy'])
-        && data.keys().hasOnly(['storeName', 'storeAddress', 'storePhones', 'hidePurchasePriceForStaff', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly([
+          'storeName', 'storeAddress', 'storePhones', 'hidePurchasePriceForStaff',
+          'managerName', 'managerDesignation', 'managerPhone',
+          'paymentNumber', 'paymentLabel',
+          'memoHeaderMotto', 'memoFooterMotto',
+          'paperSize', 'scannerBeepEnabled', 'scannerVibrateEnabled', 'sessionTimeoutMinutes',
+          'driveFolderLink',
+          'updatedAt', 'updatedBy'
+        ])
         && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80
         && data.storeAddress is string && data.storeAddress.size() >= 1 && data.storeAddress.size() <= 160
         && data.storePhones is string && data.storePhones.size() >= 1 && data.storePhones.size() <= 120
         && data.hidePurchasePriceForStaff is bool
+        && (!('managerName' in data) || (data.managerName is string && data.managerName.size() <= 80))
+        && (!('managerDesignation' in data) || (data.managerDesignation is string && data.managerDesignation.size() <= 40))
+        && (!('managerPhone' in data) || (data.managerPhone is string && data.managerPhone.size() <= 30))
+        && (!('paymentNumber' in data) || (data.paymentNumber is string && data.paymentNumber.size() <= 30))
+        && (!('paymentLabel' in data) || (data.paymentLabel is string && data.paymentLabel.size() <= 40))
+        && (!('memoHeaderMotto' in data) || (data.memoHeaderMotto is string && data.memoHeaderMotto.size() <= 260))
+        && (!('memoFooterMotto' in data) || (data.memoFooterMotto is string && data.memoFooterMotto.size() <= 160))
+        && (!('paperSize' in data) || (data.paperSize in ['58mm', '80mm']))
+        && (!('scannerBeepEnabled' in data) || (data.scannerBeepEnabled is bool))
+        && (!('scannerVibrateEnabled' in data) || (data.scannerVibrateEnabled is bool))
+        && (!('sessionTimeoutMinutes' in data) || (data.sessionTimeoutMinutes is number && data.sessionTimeoutMinutes >= 0 && data.sessionTimeoutMinutes <= 1440))
+        && (!('driveFolderLink' in data) || (data.driveFolderLink is string && data.driveFolderLink.size() <= 500))
         && data.updatedAt is timestamp
         && data.updatedBy is string && isValidId(data.updatedBy);
+    }
+
+    function isValidVipCustomer(data) {
+      return data.keys().hasAll(['phone', 'name', 'address', 'totalMemos', 'lastMemoAt', 'createdAt', 'updatedAt', 'createdBy'])
+        && data.keys().hasOnly(['phone', 'name', 'address', 'totalMemos', 'lastMemoAt', 'createdAt', 'updatedAt', 'createdBy'])
+        && data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 25
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.address is string && data.address.size() <= 200
+        && data.totalMemos is number && data.totalMemos >= 0 && data.totalMemos <= 1000000
+        && data.lastMemoAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.createdBy is string && isValidId(data.createdBy);
+    }
+
+    function isValidVipMemoItem(item) {
+      return item is map
+        && item.keys().hasAll(['productId', 'name', 'quantity', 'unit', 'unitPrice', 'totalPrice', 'isCustom'])
+        && item.keys().hasOnly(['productId', 'name', 'quantity', 'unit', 'unitPrice', 'totalPrice', 'isCustom'])
+        && item.productId is string && item.productId.size() <= 128
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 160
+        && item.quantity is number && item.quantity > 0 && item.quantity <= 1000000
+        && item.unit is string && item.unit.size() >= 1 && item.unit.size() <= 30
+        && item.unitPrice is number && item.unitPrice >= 0 && item.unitPrice <= 10000000
+        && item.totalPrice is number && item.totalPrice >= 0 && item.totalPrice <= 100000000
+        && item.isCustom is bool;
+    }
+
+    function isValidVipMemo(data) {
+      return data.keys().hasAll([
+          'memoNumber', 'customerId', 'customerPhone', 'customerName', 'customerAddress',
+          'memoDateIso', 'items', 'subtotal', 'discount', 'deliveryCharge', 'grandTotal',
+          'staffId', 'staffName', 'driveFileId', 'driveFolderId', 'driveBackedUpAt',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && data.keys().hasOnly([
+          'memoNumber', 'customerId', 'customerPhone', 'customerName', 'customerAddress',
+          'memoDateIso', 'items', 'subtotal', 'discount', 'deliveryCharge', 'grandTotal',
+          'staffId', 'staffName', 'driveFileId', 'driveFolderId', 'driveBackedUpAt',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && data.memoNumber is string && data.memoNumber.size() >= 1 && data.memoNumber.size() <= 40
+        && data.customerId is string && isValidId(data.customerId)
+        && data.customerPhone is string && data.customerPhone.size() >= 6 && data.customerPhone.size() <= 25
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
+        && data.customerAddress is string && data.customerAddress.size() <= 200
+        && data.memoDateIso is string && data.memoDateIso.size() >= 10 && data.memoDateIso.size() <= 40
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
+        && isValidVipMemoItem(data.items[0])
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 100000000
+        && data.discount is number && data.discount >= 0 && data.discount <= 100000000
+        && data.deliveryCharge is number && data.deliveryCharge >= 0 && data.deliveryCharge <= 10000000
+        && data.grandTotal is number && data.grandTotal >= 0 && data.grandTotal <= 100000000
+        && data.staffId is string && isValidId(data.staffId)
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 80
+        && data.driveFileId is string && data.driveFileId.size() <= 200
+        && data.driveFolderId is string && data.driveFolderId.size() <= 200
+        && data.driveBackedUpAt is string && data.driveBackedUpAt.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.createdBy is string && isValidId(data.createdBy);
     }
 
     // -------------------------------------------------------------------------
@@ -201,26 +307,26 @@ service cloud.firestore {
     match /categories/{categoryId} {
       allow get: if isValidId(categoryId) && isStoreMember();
       allow list: if isStoreMember();
-      allow create: if isAdmin()
+      allow create: if isManagerOrHigher()
         && isValidId(categoryId)
         && isValidCategory(incoming())
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isAdmin()
+      allow update: if isManagerOrHigher()
         && isValidId(categoryId)
         && isValidCategory(incoming())
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['nameBn', 'nameEn', 'sortOrder', 'updatedAt']);
-      allow delete: if isAdmin() && isValidId(categoryId);
+      allow delete: if isManagerOrHigher() && isValidId(categoryId);
     }
 
     match /products/{productId} {
       allow get: if isValidId(productId) && isStoreMember();
       allow list: if isStoreMember();
-      allow create: if isAdmin()
+      allow create: if isEditorOrHigher()
         && isValidId(productId)
         && isValidProduct(incoming())
         && incoming().createdBy == request.auth.uid
@@ -228,7 +334,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/categories/$(incoming().categoryId))
         && (incoming().barcode == '' || existsAfter(/databases/$(database)/documents/barcodes/$(incoming().barcode)));
-      allow update: if isAdmin()
+      allow update: if isEditorOrHigher()
         && isValidId(productId)
         && isValidProduct(incoming())
         && incoming().createdBy == existing().createdBy
@@ -243,25 +349,25 @@ service cloud.firestore {
           'unit', 'hasStock', 'stockQty', 'lowStockThreshold',
           'imageUrl', 'version', 'updatedByName', 'updatedAt'
         ]);
-      allow delete: if isAdmin() && isValidId(productId);
+      allow delete: if isManagerOrHigher() && isValidId(productId);
     }
 
     match /barcodes/{barcodeId} {
       allow get: if isValidBarcodeId(barcodeId) && isStoreMember();
-      allow create: if isAdmin()
+      allow create: if isEditorOrHigher()
         && isValidBarcodeId(barcodeId)
         && isValidBarcodeLock(incoming())
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && existsAfter(/databases/$(database)/documents/products/$(incoming().productId));
       allow update: if false;
-      allow delete: if isAdmin() && isValidBarcodeId(barcodeId);
+      allow delete: if isEditorOrHigher() && isValidBarcodeId(barcodeId);
     }
 
     match /priceHistory/{historyId} {
       allow get: if isValidId(historyId) && isStoreMember();
       allow list: if isStoreMember();
-      allow create: if isAdmin()
+      allow create: if isEditorOrHigher()
         && isValidId(historyId)
         && isValidPriceHistory(incoming())
         && incoming().createdBy == request.auth.uid
@@ -285,8 +391,19 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'pinHash', 'pinSalt', 'isActive', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'staffCode', 'role', 'pinHash', 'pinSalt', 'isActive', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    match /ownerAuth/{docId} {
+      allow get: if docId == 'master' && isAdmin();
+      allow list: if false;
+      allow create, update: if docId == 'master'
+        && isAdmin()
+        && isValidOwnerAuth(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
 
     match /authorizedEmails/{emailId} {
@@ -322,9 +439,53 @@ service cloud.firestore {
         && incoming().updatedBy == request.auth.uid
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'storeName', 'storeAddress', 'storePhones', 'hidePurchasePriceForStaff', 'updatedAt', 'updatedBy'
+          'storeName', 'storeAddress', 'storePhones', 'hidePurchasePriceForStaff',
+          'managerName', 'managerDesignation', 'managerPhone',
+          'paymentNumber', 'paymentLabel',
+          'memoHeaderMotto', 'memoFooterMotto',
+          'paperSize', 'scannerBeepEnabled', 'scannerVibrateEnabled', 'sessionTimeoutMinutes',
+          'driveFolderLink',
+          'updatedAt', 'updatedBy'
         ]);
       allow delete: if false;
+    }
+
+    match /vipCustomers/{customerId} {
+      allow get: if isValidId(customerId) && isStoreMember();
+      allow list: if isStoreMember();
+      allow create: if isEditorOrHigher()
+        && isValidId(customerId)
+        && isValidVipCustomer(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEditorOrHigher()
+        && isValidId(customerId)
+        && isValidVipCustomer(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'name', 'address', 'totalMemos', 'lastMemoAt', 'updatedAt']);
+      allow delete: if isManagerOrHigher() && isValidId(customerId);
+    }
+
+    match /vipMemos/{memoId} {
+      allow get: if isValidId(memoId) && isStoreMember();
+      allow list: if isStoreMember();
+      allow create: if isEditorOrHigher()
+        && isValidId(memoId)
+        && isValidVipMemo(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEditorOrHigher()
+        && isValidId(memoId)
+        && isValidVipMemo(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['driveFileId', 'driveFolderId', 'driveBackedUpAt', 'updatedAt']);
+      allow delete: if isManagerOrHigher() && isValidId(memoId);
     }
   }
 }

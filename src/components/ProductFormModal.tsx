@@ -1,12 +1,19 @@
 import { useEffect, useState } from 'react';
 import { Camera, PackagePlus, Save, X } from 'lucide-react';
 import { formatBDT, normalizeBarcode } from '../lib/format';
-import { createProduct, updateProduct } from '../services/storeService';
+import { type OfflineProductInput } from '../lib/offlineDb';
+import {
+  createProduct,
+  isTransientNetworkError,
+  updateProduct,
+} from '../services/storeService';
+import { getRolePermissions } from '../lib/permissions';
 import {
   PRODUCT_UNITS,
+  type AppActorRole,
   type Category,
   type Product,
-  type StaffRole,
+  type StoreSettings,
 } from '../types/store';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 
@@ -16,9 +23,17 @@ interface ProductFormModalProps {
   initialBarcode?: string;
   categories: Category[];
   existingProducts: Product[];
-  actor: { staffId: string; name: string; role: StaffRole };
+  settings?: StoreSettings | null;
+  isOnline?: boolean;
+  canViewProfit?: boolean;
+  actor: { staffId: string; name: string; role: AppActorRole };
   onClose: () => void;
   onSaved: (message: string) => void;
+  onQueueOfflineProduct?: (
+    action: 'create' | 'update',
+    input: OfflineProductInput,
+    editingProduct: Product | null
+  ) => Promise<void>;
 }
 
 export function ProductFormModal({
@@ -27,10 +42,16 @@ export function ProductFormModal({
   initialBarcode = '',
   categories,
   existingProducts,
+  settings = null,
+  isOnline = true,
+  canViewProfit,
   actor,
   onClose,
   onSaved,
+  onQueueOfflineProduct,
 }: ProductFormModalProps) {
+  const showProfitFields =
+    typeof canViewProfit === 'boolean' ? canViewProfit : getRolePermissions(actor.role).canViewProfit;
   const [nameBn, setNameBn] = useState('');
   const [nameEn, setNameEn] = useState('');
   const [barcode, setBarcode] = useState('');
@@ -95,8 +116,8 @@ export function ProductFormModal({
     e.preventDefault();
     setErrorMsg('');
 
-    if (!navigator.onLine) {
-      setErrorMsg('অফলাইন অবস্থায় পণ্য যোগ বা পরিবর্তন করা যাবে না। ইন্টারনেট সংযোগ চালু করে আবার চেষ্টা করুন।');
+    if (!nameBn.trim()) {
+      setErrorMsg('পণ্যের বাংলা নাম আবশ্যক।');
       return;
     }
 
@@ -113,32 +134,57 @@ export function ProductFormModal({
       return;
     }
 
+    const payload: OfflineProductInput = {
+      nameBn: nameBn.trim(),
+      nameEn: nameEn.trim(),
+      barcode: normalizedBarcode,
+      purchasePrice: showProfitFields
+        ? parsedPurchase
+        : editingProduct
+        ? editingProduct.purchasePrice
+        : 0,
+      sellingPrice: parsedSelling,
+      categoryId: cat.id,
+      categoryName: cat.nameBn,
+      unit,
+      hasStock,
+      stockQty: Number(stockQty) || 0,
+      lowStockThreshold: Number(lowStockThreshold) || 0,
+      imageUrl: imageUrl.trim(),
+    };
+
     setIsSaving(true);
     try {
-      const payload = {
-        nameBn,
-        nameEn,
-        barcode: normalizedBarcode,
-        purchasePrice: parsedPurchase,
-        sellingPrice: parsedSelling,
-        categoryId: cat.id,
-        categoryName: cat.nameBn,
-        unit,
-        hasStock,
-        stockQty: Number(stockQty) || 0,
-        lowStockThreshold: Number(lowStockThreshold) || 0,
-        imageUrl,
-      };
+      const shouldQueueOffline =
+        (!isOnline || !navigator.onLine || Boolean(editingProduct?.pendingSync)) &&
+        Boolean(onQueueOfflineProduct);
+
+      if (shouldQueueOffline && onQueueOfflineProduct) {
+        await onQueueOfflineProduct(editingProduct ? 'update' : 'create', payload, editingProduct);
+        onSaved(
+          `"${payload.nameBn}" অফলাইনে সংরক্ষিত হয়েছে। ইন্টারনেট চালু হলে স্বয়ংক্রিয়ভাবে সিঙ্ক হবে।`
+        );
+        onClose();
+        return;
+      }
 
       if (editingProduct) {
         await updateProduct(editingProduct, payload, actor);
-        onSaved(`"${nameBn.trim()}" পণ্যের তথ্য সফলভাবে আপডেট হয়েছে।`);
+        onSaved(`"${payload.nameBn}" পণ্যের তথ্য সফলভাবে আপডেট হয়েছে।`);
       } else {
         await createProduct(payload, actor);
-        onSaved(`"${nameBn.trim()}" নতুন পণ্য হিসেবে ডাটাবেসে যোগ হয়েছে।`);
+        onSaved(`"${payload.nameBn}" নতুন পণ্য হিসেবে ডাটাবেসে যোগ হয়েছে।`);
       }
       onClose();
     } catch (err) {
+      if (isTransientNetworkError(err) && onQueueOfflineProduct) {
+        await onQueueOfflineProduct(editingProduct ? 'update' : 'create', payload, editingProduct);
+        onSaved(
+          `ইন্টারনেট সংযোগ না থাকায় "${payload.nameBn}" অফলাইনে সেভ হয়েছে। নেট চালু হলে অটো সিঙ্ক হবে।`
+        );
+        onClose();
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : 'পণ্য সংরক্ষণ করতে সমস্যা হয়েছে।');
     } finally {
       setIsSaving(false);
@@ -281,22 +327,28 @@ export function ProductFormModal({
             </div>
 
             {/* Purchase & Selling Price */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  কেনা দাম (৳) <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={purchasePrice}
-                  onChange={(e) => setPurchasePrice(e.target.value)}
-                  placeholder="০"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  required
-                />
-              </div>
+            <div
+              className={`grid grid-cols-1 ${
+                showProfitFields ? 'sm:grid-cols-3' : 'sm:grid-cols-1'
+              } gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200`}
+            >
+              {showProfitFields && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    কেনা দাম (৳) <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={purchasePrice}
+                    onChange={(e) => setPurchasePrice(e.target.value)}
+                    placeholder="০"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    required
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -314,16 +366,18 @@ export function ProductFormModal({
                 />
               </div>
 
-              <div className="flex flex-col justify-center">
-                <span className="text-xs text-slate-500">প্রতি {unit} আনুমানিক লাভ</span>
-                <span
-                  className={`text-lg font-bold font-mono-num mt-0.5 ${
-                    profit >= 0 ? 'text-emerald-700' : 'text-red-600'
-                  }`}
-                >
-                  {formatBDT(profit)}
-                </span>
-              </div>
+              {showProfitFields && (
+                <div className="flex flex-col justify-center">
+                  <span className="text-xs text-slate-500">প্রতি {unit} আনুমানিক লাভ</span>
+                  <span
+                    className={`text-lg font-bold font-mono-num mt-0.5 ${
+                      profit >= 0 ? 'text-emerald-700' : 'text-red-600'
+                    }`}
+                  >
+                    {formatBDT(profit)}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Optional Stock Section */}
@@ -415,6 +469,7 @@ export function ProductFormModal({
       <BarcodeScannerModal
         isOpen={isScannerOpen}
         title="পণ্যের বারকোড স্ক্যান করুন"
+        settings={settings}
         onClose={() => setIsScannerOpen(false)}
         onScan={(code) => {
           setBarcode(code);

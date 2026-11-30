@@ -2,7 +2,7 @@
   "entities": {
     "Category": {
       "title": "Category",
-      "description": "Product category in the Omor Food central catalog.",
+      "description": "Product category in the OMAR FOOD central catalog.",
       "type": "object",
       "properties": {
         "nameBn": {
@@ -43,7 +43,7 @@
     },
     "Product": {
       "title": "Product",
-      "description": "Permanent grocery product record in the Omor Food central database.",
+      "description": "Permanent grocery product record in the OMAR FOOD central database.",
       "type": "object",
       "properties": {
         "nameBn": {
@@ -96,7 +96,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "description": "Unit of measure (কেজি, গ্রাম, লিটার, পিস, প্যাকেট, ইত্যাদি)."
+          "description": "Unit of measure."
         },
         "hasStock": {
           "type": "boolean",
@@ -241,7 +241,7 @@
         },
         "changedByRole": {
           "type": "string",
-          "enum": ["admin", "staff"],
+          "enum": ["owner", "admin", "manager", "editor", "viewer", "staff"],
           "description": "Role of the user who changed the price."
         },
         "createdAt": {
@@ -273,7 +273,7 @@
     },
     "StaffProfile": {
       "title": "StaffProfile",
-      "description": "Admin and Staff PIN profile for store access control.",
+      "description": "Staff profile with unique Staff ID and RBAC role for OMAR FOOD access control.",
       "type": "object",
       "properties": {
         "name": {
@@ -282,24 +282,28 @@
           "maxLength": 80,
           "description": "Staff display name."
         },
+        "staffCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Unique Staff ID entered on login screen."
+        },
         "role": {
           "type": "string",
-          "enum": ["admin", "staff"],
-          "description": "Permission role."
+          "enum": ["viewer", "editor", "manager", "admin", "staff"],
+          "description": "RBAC permission role."
         },
         "pinHash": {
           "type": "string",
-          "minLength": 64,
+          "minLength": 0,
           "maxLength": 128,
-          "pattern": "^[a-f0-9]+$",
-          "description": "Salted SHA-256 hex digest of PIN."
+          "description": "Optional legacy SHA-256 hex digest of PIN."
         },
         "pinSalt": {
           "type": "string",
-          "minLength": 16,
+          "minLength": 0,
           "maxLength": 64,
-          "pattern": "^[a-f0-9]+$",
-          "description": "Random hex salt for PIN hashing."
+          "description": "Optional legacy random hex salt for PIN hashing."
         },
         "isActive": {
           "type": "boolean",
@@ -323,11 +327,51 @@
           "description": "Firebase Auth UID of creator."
         }
       },
-      "required": ["name", "role", "pinHash", "pinSalt", "isActive", "createdAt", "updatedAt", "createdBy"]
+      "required": ["name", "staffCode", "role", "isActive", "createdAt", "updatedAt", "createdBy"]
+    },
+    "OwnerAuth": {
+      "title": "OwnerAuth",
+      "description": "Salted SHA-256 credentials for the master Administration owner account.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "description": "Administration username."
+        },
+        "passHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 128,
+          "pattern": "^[a-f0-9]+$",
+          "description": "Salted SHA-256 hex digest of Administration password."
+        },
+        "passSalt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]+$",
+          "description": "Random hex salt."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of updater."
+        }
+      },
+      "required": ["username", "passHash", "passSalt", "updatedAt", "updatedBy"]
     },
     "AuthorizedAccount": {
       "title": "AuthorizedAccount",
-      "description": "Google account email authorized to connect a device to the Omor Food database.",
+      "description": "Google account email authorized to connect a device to the OMAR FOOD database.",
       "type": "object",
       "properties": {
         "email": {
@@ -344,7 +388,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "staff"],
+          "enum": ["viewer", "editor", "manager", "admin", "staff"],
           "description": "Device Google account authorization level."
         },
         "isActive": {
@@ -373,7 +417,7 @@
     },
     "StoreSettings": {
       "title": "StoreSettings",
-      "description": "Global store configuration for Omor Food.",
+      "description": "Global store configuration for OMAR FOOD.",
       "type": "object",
       "properties": {
         "storeName": {
@@ -392,11 +436,76 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 120,
-          "description": "Store contact phone numbers."
+          "description": "Combined contact summary."
+        },
+        "managerName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Manager name shown on memo."
+        },
+        "managerDesignation": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Manager designation."
+        },
+        "managerPhone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30,
+          "description": "Manager direct phone (never labeled bKash/Nagad)."
+        },
+        "paymentNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30,
+          "description": "bKash/Nagad payment phone number."
+        },
+        "paymentLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Payment label (e.g. bKash / Nagad)."
+        },
+        "memoHeaderMotto": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 260,
+          "description": "Top-left memo motto box text."
+        },
+        "memoFooterMotto": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Bottom center memo motto text."
+        },
+        "paperSize": {
+          "type": "string",
+          "enum": ["58mm", "80mm"],
+          "description": "POS thermal printer paper width."
+        },
+        "scannerBeepEnabled": {
+          "type": "boolean",
+          "description": "Play beep sound on barcode scan."
+        },
+        "scannerVibrateEnabled": {
+          "type": "boolean",
+          "description": "Vibrate device on barcode scan."
+        },
+        "sessionTimeoutMinutes": {
+          "type": "number",
+          "description": "0 means Never Auto Lock."
         },
         "hidePurchasePriceForStaff": {
           "type": "boolean",
           "description": "When true, purchase price and profit are hidden from staff PIN sessions."
+        },
+        "driveFolderLink": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Optional user-supplied Google Drive folder share link or folder ID for VIP memo backups."
         },
         "updatedAt": {
           "type": "string",
@@ -412,6 +521,84 @@
         }
       },
       "required": ["storeName", "storeAddress", "storePhones", "hidePurchasePriceForStaff", "updatedAt", "updatedBy"]
+    },
+    "VipCustomer": {
+      "title": "VipCustomer",
+      "description": "Permanent VIP customer profile indexed by phone number.",
+      "type": "object",
+      "properties": {
+        "phone": { "type": "string", "minLength": 6, "maxLength": 25 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "address": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "totalMemos": { "type": "number" },
+        "lastMemoAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["phone", "name", "address", "totalMemos", "lastMemoAt", "createdAt", "updatedAt", "createdBy"]
+    },
+    "VipMemo": {
+      "title": "VipMemo",
+      "description": "Permanent VIP Customer Memo record synced across devices and backed up as PDF to Google Drive.",
+      "type": "object",
+      "properties": {
+        "memoNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerPhone": { "type": "string", "minLength": 6, "maxLength": 25 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "customerAddress": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "memoDateIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "productId": { "type": "string" },
+              "name": { "type": "string" },
+              "quantity": { "type": "number" },
+              "unit": { "type": "string" },
+              "unitPrice": { "type": "number" },
+              "totalPrice": { "type": "number" },
+              "isCustom": { "type": "boolean" }
+            },
+            "required": ["productId", "name", "quantity", "unit", "unitPrice", "totalPrice", "isCustom"]
+          }
+        },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "deliveryCharge": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "staffId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "driveFileId": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "driveFolderId": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "driveBackedUpAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": [
+        "memoNumber",
+        "customerId",
+        "customerPhone",
+        "customerName",
+        "customerAddress",
+        "memoDateIso",
+        "items",
+        "subtotal",
+        "discount",
+        "deliveryCharge",
+        "grandTotal",
+        "staffId",
+        "staffName",
+        "driveFileId",
+        "driveFolderId",
+        "driveBackedUpAt",
+        "createdAt",
+        "updatedAt",
+        "createdBy"
+      ]
     }
   },
   "firestore": {
@@ -433,7 +620,11 @@
     },
     "/staff/{staffId}": {
       "schema": { "$ref": "#/entities/StaffProfile" },
-      "description": "Salted-hashed PIN profiles for Admin and Staff."
+      "description": "Staff accounts with Staff ID and RBAC roles."
+    },
+    "/ownerAuth/{docId}": {
+      "schema": { "$ref": "#/entities/OwnerAuth" },
+      "description": "Salted SHA-256 master Administration credentials."
     },
     "/authorizedEmails/{emailId}": {
       "schema": { "$ref": "#/entities/AuthorizedAccount" },
@@ -441,7 +632,15 @@
     },
     "/storeSettings/{settingId}": {
       "schema": { "$ref": "#/entities/StoreSettings" },
-      "description": "Store settings including purchase price visibility control."
+      "description": "Store settings including contact labels, printer, scanner, session lock, and purchase price visibility."
+    },
+    "/vipCustomers/{customerId}": {
+      "schema": { "$ref": "#/entities/VipCustomer" },
+      "description": "Permanent VIP customers indexed by normalized phone number."
+    },
+    "/vipMemos/{memoId}": {
+      "schema": { "$ref": "#/entities/VipMemo" },
+      "description": "Permanent VIP customer memos; regular calculator bills are never stored."
     }
   }
 }

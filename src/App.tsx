@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -9,14 +9,17 @@ import {
   query,
 } from 'firebase/firestore';
 import {
+  BookmarkCheck,
   Calculator,
+  Cloud,
   FolderTree,
   History,
   LayoutDashboard,
-  Lock,
+  LogOut,
   Menu,
   Package,
   Settings,
+  ShieldCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -29,9 +32,13 @@ import {
 import { OmorFoodMark, SplashLoadingScreen } from './components/BrandLogo';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { InvoiceCalculatorView } from './components/InvoiceCalculatorView';
-import { PinLoginScreen } from './components/PinLoginScreen';
+import {
+  InvoiceCalculatorView,
+  type InvoiceDraftTransfer,
+} from './components/InvoiceCalculatorView';
+import { LoginScreen } from './components/LoginScreen';
 import { ProductsView } from './components/ProductsView';
+import { VipMemosView } from './components/VipMemosView';
 import { Capacitor } from '@capacitor/core';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { StatusBar, Style } from '@capacitor/status-bar';
@@ -43,42 +50,88 @@ import {
   handleFirestoreError,
   OperationType,
   OWNER_ADMIN_EMAIL,
+  signInWithGoogleDevice,
   STORE_ACCESS_EMAIL,
   testConnection,
 } from './lib/firebase';
+import { refreshSavedPrinterStatus } from './lib/bluetoothPrinter';
+import { backupVipMemoPdfToDrive, isDriveConnectedInMemory } from './lib/googleDrive';
 import {
+  ADMIN_INACTIVITY_TIMEOUT_MS,
+  MASTER_OWNER_DISPLAY_NAME,
+  MASTER_OWNER_SESSION_ID,
+} from './lib/ownerAuth';
+import { getRoleLabel, getRolePermissions } from './lib/permissions';
+import {
+  applyPendingProducts,
+  applyPendingStaff,
+  clearLocalStaffSession,
   clearOfflineAuthSnapshot,
+  loadLocalStaffSession,
   loadOfflineSnapshot,
   removePendingOfflineBarcode,
+  removePendingProductMutation,
+  removePendingStaffMutation,
+  replaceVipCustomersCache,
+  replaceVipMemosCache,
+  saveLocalStaffSession,
   saveOfflineKey,
   savePendingOfflineBarcode,
+  savePendingProductMutation,
+  savePendingStaffMutation,
+  savePersistedStaffSession,
+  saveVipMemoOffline,
   type CachedDeviceAuth,
+  type OfflineProductInput,
   type PendingOfflineBarcode,
+  type PendingProductMutation,
+  type PendingStaffMutation,
 } from './lib/offlineDb';
 import {
+  createProduct,
+  createStaffProfile,
+  deleteStaffProfile,
+  generateProductId,
+  isTransientNetworkError,
+  saveOwnerCredentialsToFirestore,
+  syncVipMemoToFirestore,
+  updateProduct,
+  updateStaffProfile,
+  updateVipMemoDriveMetadata,
+} from './services/storeService';
+import {
+  normalizeStaffRole,
+  resolveStoreSettings,
+  type AppActorRole,
   type AppView,
   type AuthorizedEmail,
   type Category,
+  type OwnerCredentialsRecord,
   type PriceHistoryEntry,
   type Product,
   type StaffProfile,
   type StoreSettings,
+  type VipCustomer,
+  type VipMemo,
 } from './types/store';
 
 function StoreApplication() {
-  const [splashDone, setSplashDone] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
 
-  // Device-level authorization check
   const [authDoc, setAuthDoc] = useState<AuthorizedEmail | null>(null);
   const [authDocChecked, setAuthDocChecked] = useState(false);
 
-  // Active PIN session (always required on open; cleared on Lock)
-  const [activeStaff, setActiveStaff] = useState<StaffProfile | null>(null);
+  // Dual-Mode Authentication State:
+  // 1) Staff Session -> Persisted in localStorage so staff stay logged in until manual Logout.
+  // 2) Administration (Owner) Session -> Strictly ephemeral React state ONLY (never localStorage/sessionStorage).
+  const [staffSession, setStaffSession] = useState<StaffProfile | null>(null);
+  const [isOwnerSession, setIsOwnerSession] = useState<boolean>(false);
+  const [customOwnerAuth, setCustomOwnerAuth] = useState<OwnerCredentialsRecord | null>(null);
   const [lockNotice, setLockNotice] = useState<string>('');
+  const lastAdminActivityRef = useRef<number>(Date.now());
 
-  // Central Firestore real-time state
+  // Central Firestore + Offline State
   const [staffList, setStaffList] = useState<StaffProfile[]>([]);
   const [staffLoading, setStaffLoading] = useState(true);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -87,35 +140,77 @@ function StoreApplication() {
   const [authorizedEmails, setAuthorizedEmails] = useState<AuthorizedEmail[]>([]);
   const [storeSettings, setStoreSettings] = useState<StoreSettings | null>(null);
   const [settingsExists, setSettingsExists] = useState(false);
+  const [vipCustomers, setVipCustomers] = useState<VipCustomer[]>([]);
+  const [vipMemos, setVipMemos] = useState<VipMemo[]>([]);
 
   const isOnline = useOnlineStatus();
   const [offlineHydrated, setOfflineHydrated] = useState(false);
   const [cachedAuth, setCachedAuth] = useState<CachedDeviceAuth | null>(null);
   const [pendingBarcodes, setPendingBarcodes] = useState<PendingOfflineBarcode[]>([]);
+  const [pendingProductMutations, setPendingProductMutations] = useState<PendingProductMutation[]>([]);
+  const pendingProductMutationsRef = useRef<PendingProductMutation[]>([]);
+  const serverProductsRef = useRef<Product[]>([]);
+  const syncingProductsRef = useRef(false);
 
-  // Navigation & transient UI state
+  const [pendingStaffMutations, setPendingStaffMutations] = useState<PendingStaffMutation[]>([]);
+  const pendingStaffMutationsRef = useRef<PendingStaffMutation[]>([]);
+  const serverStaffRef = useRef<StaffProfile[]>([]);
+  const syncingStaffRef = useRef(false);
+
   const [activeView, setActiveView] = useState<AppView>('dashboard');
   const [openScannerOnProducts, setOpenScannerOnProducts] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [pendingVipDraft, setPendingVipDraft] = useState<InvoiceDraftTransfer | null>(null);
+  const [localDriveFolderLink, setLocalDriveFolderLink] = useState('');
+  const [autoPrintOnSave, setAutoPrintOnSave] = useState(false);
+  const [isConnectingCloud, setIsConnectingCloud] = useState(false);
 
-  // Hydrate offline IndexedDB store immediately on boot + Capacitor native setup
+  // Instant boot from offline snapshot + restore persisted Staff session ONLY (Owner never restored)
   useEffect(() => {
     let active = true;
     loadOfflineSnapshot().then((snap) => {
       if (!active) return;
+      pendingProductMutationsRef.current = snap.pendingProductMutations;
+      setPendingProductMutations(snap.pendingProductMutations);
+      serverProductsRef.current = snap.products;
+
+      pendingStaffMutationsRef.current = snap.pendingStaffMutations;
+      setPendingStaffMutations(snap.pendingStaffMutations);
+      serverStaffRef.current = snap.staff;
+      setStaffList(applyPendingStaff(snap.staff, snap.pendingStaffMutations));
+
+      if (snap.ownerAuth) {
+        setCustomOwnerAuth(snap.ownerAuth);
+      }
+
       if (snap.deviceAuth?.isAuthorized) {
         setCachedAuth(snap.deviceAuth);
-        setStaffList(snap.staff);
         setCategories(snap.categories);
-        setProducts(snap.products);
+        setProducts(applyPendingProducts(snap.products, snap.pendingProductMutations));
         setPriceHistory(snap.priceHistory);
+        setVipCustomers(snap.vipCustomers);
+        setVipMemos(snap.vipMemos);
         if (snap.settings) {
           setStoreSettings(snap.settings.data);
           setSettingsExists(snap.settings.exists);
         }
-        setStaffLoading(false);
       }
+
+      // Restore staff session from localStorage (persists across reopen until manual Logout)
+      const savedStaff = loadLocalStaffSession();
+      if (savedStaff) {
+        setStaffSession(savedStaff);
+      }
+      // Wipe any legacy IndexedDB PIN session so PIN lock never resurfaces
+      void savePersistedStaffSession(null);
+
+      setStaffLoading(false);
       setPendingBarcodes(snap.pendingBarcodes);
+      if (snap.driveFolderLink) {
+        setLocalDriveFolderLink(snap.driveFolderLink);
+      }
+      setAutoPrintOnSave(Boolean(snap.autoPrintOnSave));
+      void refreshSavedPrinterStatus(snap.savedPrinter);
       setOfflineHydrated(true);
     });
 
@@ -129,19 +224,17 @@ function StoreApplication() {
       void testConnection();
     };
     window.addEventListener('online', handleReconnect);
-
     if (navigator.onLine) {
       void testConnection();
     }
-    const timer = setTimeout(() => setSplashDone(true), 850);
+
     return () => {
       active = false;
       window.removeEventListener('online', handleReconnect);
-      clearTimeout(timer);
     };
   }, []);
 
-  // Auth listener
+  // Firebase Auth listener (NEVER logs out staffSession on offline/background)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
@@ -149,14 +242,43 @@ function StoreApplication() {
       if (!user) {
         setAuthDoc(null);
         setAuthDocChecked(true);
-        // Only wipe state if we are NOT relying on cached offline device auth
-        if (navigator.onLine) {
-          setActiveStaff(null);
-        }
       }
     });
     return () => unsub();
   }, []);
+
+  // STRICT SECURITY RULE: Auto-logout Administration (Owner) after 5 minutes of inactivity
+  useEffect(() => {
+    if (!isOwnerSession) return;
+
+    lastAdminActivityRef.current = Date.now();
+    const touchActivity = () => {
+      lastAdminActivityRef.current = Date.now();
+    };
+
+    window.addEventListener('pointerdown', touchActivity, { passive: true });
+    window.addEventListener('keydown', touchActivity, { passive: true });
+    window.addEventListener('touchstart', touchActivity, { passive: true });
+    window.addEventListener('scroll', touchActivity, { passive: true });
+
+    const interval = setInterval(() => {
+      if (Date.now() - lastAdminActivityRef.current >= ADMIN_INACTIVITY_TIMEOUT_MS) {
+        setIsOwnerSession(false);
+        setMobileMenuOpen(false);
+        setLockNotice(
+          'নিরাপত্তার স্বার্থে ৫ মিনিট নিষ্ক্রিয় থাকায় Administration অ্যাকাউন্ট স্বয়ংক্রিয়ভাবে লগআউট হয়েছে।'
+        );
+      }
+    }, 15000);
+
+    return () => {
+      window.removeEventListener('pointerdown', touchActivity);
+      window.removeEventListener('keydown', touchActivity);
+      window.removeEventListener('touchstart', touchActivity);
+      window.removeEventListener('scroll', touchActivity);
+      clearInterval(interval);
+    };
+  }, [isOwnerSession]);
 
   const userEmail = (firebaseUser?.email || '').trim().toLowerCase();
   const isStorePasscodeAccount = Boolean(firebaseUser && userEmail === STORE_ACCESS_EMAIL);
@@ -164,7 +286,6 @@ function StoreApplication() {
     firebaseUser?.emailVerified && userEmail === OWNER_ADMIN_EMAIL
   );
 
-  // Check authorizedEmails/{userEmail} for non-owner Google phones
   useEffect(() => {
     if (!firebaseUser || !userEmail) {
       setAuthDoc(null);
@@ -220,13 +341,9 @@ function StoreApplication() {
 
   const hasOfflineDeviceCache = Boolean(
     cachedAuth?.isAuthorized &&
-      (staffList.length > 0 || Boolean(cachedAuth.storePassHash)) &&
       (!firebaseUser || (!isOnline && cachedAuth.email === userEmail))
   );
 
-  const effectiveDeviceAuthorized = isAuthorizedDevice || hasOfflineDeviceCache;
-
-  // Persist device authorization metadata to IndexedDB when online-verified
   useEffect(() => {
     if (isAuthorizedDevice && userEmail) {
       setCachedAuth((prev) => {
@@ -244,7 +361,7 @@ function StoreApplication() {
     }
   }, [isAuthorizedDevice, isDeviceAdmin, userEmail]);
 
-  // Attach real-time Firestore listeners when device is online-authorized
+  // Firestore real-time listeners (Catalog, Staff, Settings, VIP Customers & Memos)
   useEffect(() => {
     if (!isAuthorizedDevice) {
       if (!hasOfflineDeviceCache) {
@@ -269,19 +386,21 @@ function StoreApplication() {
           id: d.id,
           ...(d.data() as Omit<StaffProfile, 'id'>),
         }));
-        setStaffList(list);
+        serverStaffRef.current = list;
+        const mergedStaff = applyPendingStaff(list, pendingStaffMutationsRef.current);
+        setStaffList(mergedStaff);
         setStaffLoading(false);
-        void saveOfflineKey('staff', list);
+        void saveOfflineKey('staff', mergedStaff);
 
-        // Real-time enforcement: if active staff gets disabled or deleted, lock immediately
-        setActiveStaff((prev) => {
+        setStaffSession((prev) => {
           if (!prev) return null;
-          if (prev.id === 'store-admin') return prev;
-          const updated = list.find((s) => s.id === prev.id);
+          const updated = mergedStaff.find((s) => s.id === prev.id);
           if (!updated || !updated.isActive) {
-            setLockNotice('আপনার অ্যাক্সেস অ্যাডমিন কর্তৃক বন্ধ বা পরিবর্তন করা হয়েছে।');
+            setLockNotice('আপনার স্টাফ অ্যাকাউন্টটি অ্যাডমিন কর্তৃক বন্ধ বা সরানো হয়েছে।');
+            clearLocalStaffSession();
             return null;
           }
+          saveLocalStaffSession(updated);
           return updated;
         });
       },
@@ -317,8 +436,10 @@ function StoreApplication() {
           id: d.id,
           ...(d.data() as Omit<Product, 'id'>),
         }));
-        setProducts(list);
-        void saveOfflineKey('products', list);
+        serverProductsRef.current = list;
+        const merged = applyPendingProducts(list, pendingProductMutationsRef.current);
+        setProducts(merged);
+        void saveOfflineKey('products', merged);
         void saveOfflineKey('lastSyncAt', Date.now());
       },
       (error) => {
@@ -366,23 +487,216 @@ function StoreApplication() {
       }
     );
 
+    const unsubVipCustomers = onSnapshot(
+      collection(db, 'vipCustomers'),
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<VipCustomer, 'id'>),
+        }));
+        setVipCustomers(list);
+        void replaceVipCustomersCache(list);
+      },
+      (error) => {
+        if (!isOfflineError(error)) {
+          handleFirestoreError(error, OperationType.LIST, 'vipCustomers');
+        }
+      }
+    );
+
+    const unsubVipMemos = onSnapshot(
+      query(collection(db, 'vipMemos'), orderBy('memoDateIso', 'desc'), limit(400)),
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<VipMemo, 'id'>),
+        }));
+        void replaceVipMemosCache(list).then((merged) => {
+          setVipMemos(merged);
+        });
+      },
+      (error) => {
+        if (!isOfflineError(error)) {
+          handleFirestoreError(error, OperationType.LIST, 'vipMemos');
+        }
+      }
+    );
+
     return () => {
       unsubStaff();
       unsubCategories();
       unsubProducts();
       unsubHistory();
       unsubSettings();
+      unsubVipCustomers();
+      unsubVipMemos();
     };
   }, [isAuthorizedDevice, hasOfflineDeviceCache]);
 
-  // Admin-only authorizedEmails listener
+  // Automatic Background Sync for Offline-created VIP Memos & Google Drive PDF backup when online
+  useEffect(() => {
+    if (!isOnline || !isAuthorizedDevice || vipMemos.length === 0) return;
+    const pendingMemos = vipMemos.filter((m) => m.pendingSync);
+    if (pendingMemos.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      for (const memo of pendingMemos) {
+        if (cancelled) break;
+        try {
+          await syncVipMemoToFirestore(memo);
+          let updated: VipMemo = { ...memo, pendingSync: false };
+          if (isDriveConnectedInMemory() && !updated.driveFileId) {
+            try {
+              const effectiveFolder =
+                storeSettings?.driveFolderLink?.trim() || localDriveFolderLink.trim();
+              const driveInfo = await backupVipMemoPdfToDrive(
+                updated,
+                storeSettings,
+                false,
+                effectiveFolder
+              );
+              await updateVipMemoDriveMetadata(updated.id, driveInfo);
+              updated = { ...updated, ...driveInfo };
+            } catch {
+              // Drive upload can be retried later without blocking Firestore sync
+            }
+          }
+          await saveVipMemoOffline(updated);
+          if (!cancelled) {
+            setVipMemos((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+          }
+        } catch {
+          // retry next online cycle
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnline, isAuthorizedDevice, vipMemos, storeSettings, localDriveFolderLink]);
+
+  const syncPendingProductsQueue = async (forceRetryErrors = false) => {
+    if (!navigator.onLine || !isAuthorizedDevice || syncingProductsRef.current) return;
+    const queue = pendingProductMutationsRef.current.filter(
+      (m) => forceRetryErrors || !m.syncError
+    );
+    if (queue.length === 0) return;
+
+    syncingProductsRef.current = true;
+    try {
+      for (const mut of queue) {
+        if (!navigator.onLine) break;
+        try {
+          if (mut.action === 'create') {
+            await createProduct(mut.input, mut.actor, mut.id);
+          } else {
+            const latestBase =
+              serverProductsRef.current.find((p) => p.id === mut.id) || mut.baseProduct;
+            if (latestBase) {
+              await updateProduct(latestBase, mut.input, mut.actor);
+            }
+          }
+          const remaining = await removePendingProductMutation(mut.id);
+          pendingProductMutationsRef.current = remaining;
+          setPendingProductMutations(remaining);
+          const merged = applyPendingProducts(serverProductsRef.current, remaining);
+          setProducts(merged);
+          void saveOfflineKey('products', merged);
+        } catch (err) {
+          if (isTransientNetworkError(err)) {
+            break;
+          }
+          const updated = await savePendingProductMutation({
+            ...mut,
+            syncError: err instanceof Error ? err.message : 'সিঙ্ক করতে সমস্যা হয়েছে।',
+          });
+          pendingProductMutationsRef.current = updated;
+          setPendingProductMutations(updated);
+        }
+      }
+    } finally {
+      syncingProductsRef.current = false;
+    }
+  };
+
+  // Automatic Background Sync for Offline-added/edited Products when internet returns
+  useEffect(() => {
+    if (!isOnline || !isAuthorizedDevice || pendingProductMutations.length === 0) return;
+    const hasSyncable = pendingProductMutations.some((m) => !m.syncError);
+    if (!hasSyncable) return;
+    void syncPendingProductsQueue(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOnline, isAuthorizedDevice, pendingProductMutations]);
+
+  // Automatic Background Sync for Offline / Pre-cloud Staff Changes when online & authorized
+  const syncPendingStaffQueue = async () => {
+    if (!navigator.onLine || !isAuthorizedDevice || syncingStaffRef.current) return;
+    const queue = pendingStaffMutationsRef.current;
+    if (queue.length === 0) return;
+
+    syncingStaffRef.current = true;
+    try {
+      for (const mut of queue) {
+        if (!navigator.onLine) break;
+        try {
+          if (mut.action === 'create') {
+            await createStaffProfile(
+              {
+                name: mut.name,
+                staffCode: mut.staffCode,
+                role: mut.role,
+                isActive: mut.isActive,
+              },
+              mut.id
+            );
+          } else if (mut.action === 'update') {
+            await updateStaffProfile({
+              staffId: mut.id,
+              name: mut.name,
+              staffCode: mut.staffCode,
+              role: mut.role,
+              isActive: mut.isActive,
+            });
+          } else if (mut.action === 'delete') {
+            await deleteStaffProfile(mut.id);
+          }
+          const remaining = await removePendingStaffMutation(mut.id);
+          pendingStaffMutationsRef.current = remaining;
+          setPendingStaffMutations(remaining);
+          const merged = applyPendingStaff(serverStaffRef.current, remaining);
+          setStaffList(merged);
+          void saveOfflineKey('staff', merged);
+        } catch (err) {
+          if (isTransientNetworkError(err)) {
+            break;
+          }
+          // Skip non-transient duplicate error to avoid infinite loop
+          const remaining = await removePendingStaffMutation(mut.id);
+          pendingStaffMutationsRef.current = remaining;
+          setPendingStaffMutations(remaining);
+        }
+      }
+    } finally {
+      syncingStaffRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (!isOnline || !isAuthorizedDevice || pendingStaffMutations.length === 0) return;
+    void syncPendingStaffQueue();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOnline, isAuthorizedDevice, pendingStaffMutations]);
+
+  // Admin-level Firestore listeners (authorizedEmails + custom master ownerAuth)
   useEffect(() => {
     if (!isDeviceAdmin) {
       setAuthorizedEmails([]);
       return;
     }
 
-    const unsub = onSnapshot(
+    const unsubEmails = onSnapshot(
       collection(db, 'authorizedEmails'),
       (snap) => {
         setAuthorizedEmails(
@@ -395,89 +709,250 @@ function StoreApplication() {
       (error) => handleFirestoreError(error, OperationType.LIST, 'authorizedEmails')
     );
 
-    return () => unsub();
+    const unsubOwnerAuth = onSnapshot(
+      doc(db, 'ownerAuth', 'master'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as OwnerCredentialsRecord;
+          setCustomOwnerAuth(data);
+          void saveOfflineKey('ownerAuth', data);
+        }
+      },
+      (error) => {
+        const msg = error instanceof Error ? error.message.toLowerCase() : '';
+        if (!msg.includes('offline') && !msg.includes('unavailable')) {
+          handleFirestoreError(error, OperationType.GET, 'ownerAuth/master');
+        }
+      }
+    );
+
+    return () => {
+      unsubEmails();
+      unsubOwnerAuth();
+    };
   }, [isDeviceAdmin]);
 
-  const navItems = useMemo(() => {
-    const isPinAdmin = activeStaff?.role === 'admin';
-    const base: { id: AppView; label: string; icon: typeof LayoutDashboard }[] = [
-      { id: 'dashboard', label: 'ড্যাশবোর্ড', icon: LayoutDashboard },
-      { id: 'calculator', label: 'হিসাব ক্যালকুলেটর', icon: Calculator },
-      { id: 'products', label: 'পণ্য ও দাম', icon: Package },
-    ];
-    if (isPinAdmin) {
-      base.push(
-        { id: 'categories', label: 'ক্যাটাগরি', icon: FolderTree },
-        { id: 'history', label: 'মূল্য ইতিহাস', icon: History },
-        { id: 'staff', label: 'স্টাফ ও পিন', icon: Users },
-        { id: 'settings', label: 'সেটিংস', icon: Settings }
-      );
+  // Current authenticated actor (Owner takes precedence if active in memory)
+  const actor: { staffId: string; name: string; role: AppActorRole } | null = useMemo(() => {
+    if (isOwnerSession) {
+      return {
+        staffId: MASTER_OWNER_SESSION_ID,
+        name: MASTER_OWNER_DISPLAY_NAME,
+        role: 'owner',
+      };
     }
-    return base;
-  }, [activeStaff]);
+    if (staffSession) {
+      return {
+        staffId: staffSession.id,
+        name: staffSession.name,
+        role: normalizeStaffRole(staffSession.role),
+      };
+    }
+    return null;
+  }, [isOwnerSession, staffSession]);
+
+  const perms = useMemo(
+    () => getRolePermissions(actor ? actor.role : 'viewer'),
+    [actor]
+  );
+
+  const navItems = useMemo(() => {
+    const items: { id: AppView; label: string; icon: typeof LayoutDashboard }[] = [
+      { id: 'dashboard', label: 'ড্যাশবোর্ড', icon: LayoutDashboard },
+    ];
+    if (perms.canUseCalculator) {
+      items.push({ id: 'calculator', label: 'হিসাব ক্যালকুলেটর', icon: Calculator });
+    }
+    if (perms.canViewInvoices) {
+      items.push({ id: 'vip-memos', label: 'VIP মেমো', icon: BookmarkCheck });
+    }
+    if (perms.canViewProducts) {
+      items.push({ id: 'products', label: 'পণ্য ও দাম', icon: Package });
+    }
+    if (perms.canManageCategories) {
+      items.push({ id: 'categories', label: 'ক্যাটাগরি', icon: FolderTree });
+    }
+    if (perms.canViewReports) {
+      items.push({ id: 'history', label: 'রিপোর্ট ও ইতিহাস', icon: History });
+    }
+    if (perms.canManageStaff) {
+      items.push({ id: 'staff', label: 'Manage Staff', icon: Users });
+    }
+    if (perms.canAccessAdminSettings) {
+      items.push({ id: 'settings', label: 'সেটিংস', icon: Settings });
+    }
+    return items;
+  }, [perms]);
+
+  // Guard activeView whenever actor/role changes
+  useEffect(() => {
+    if (!actor) return;
+    if (!navItems.some((item) => item.id === activeView)) {
+      setActiveView('dashboard');
+    }
+  }, [actor, navItems, activeView]);
 
   if (
-    !splashDone ||
-    !authReady ||
     !offlineHydrated ||
-    (firebaseUser && !authDocChecked && isOnline)
+    !authReady ||
+    (firebaseUser && !authDocChecked && isOnline && !cachedAuth?.isAuthorized)
   ) {
     return <SplashLoadingScreen />;
   }
 
-  if (!effectiveDeviceAuthorized || !activeStaff) {
+  if (!actor) {
     return (
-      <PinLoginScreen
+      <LoginScreen
         firebaseUser={firebaseUser}
-        isAuthorizedDevice={effectiveDeviceAuthorized}
-        cachedAuth={cachedAuth}
+        isAuthorizedDevice={isAuthorizedDevice || hasOfflineDeviceCache}
         isOnline={isOnline}
-        canCreateAdminBootstrap={isDeviceAdmin}
         staffList={staffList}
         staffLoading={staffLoading}
+        customOwnerAuth={customOwnerAuth}
         lockNotice={lockNotice}
-        onStorePasscodeSuccess={(salt, hash) => {
-          const nextAuth: CachedDeviceAuth = {
-            email: STORE_ACCESS_EMAIL,
-            isAuthorized: true,
-            isDeviceAdmin: true,
-            savedAt: Date.now(),
-            storePassSalt: salt,
-            storePassHash: hash,
-          };
-          setCachedAuth(nextAuth);
-          void saveOfflineKey('deviceAuth', nextAuth);
-        }}
         onClearOfflineDevice={() => {
           setCachedAuth(null);
           setStaffList([]);
           setCategories([]);
           setProducts([]);
           setPriceHistory([]);
+          clearLocalStaffSession();
+          setStaffSession(null);
           void clearOfflineAuthSnapshot();
         }}
-        onUnlock={(staff) => {
+        onStaffLogin={(staff) => {
+          setIsOwnerSession(false);
           setLockNotice('');
-          setActiveStaff(staff);
+          setStaffSession(staff);
+          saveLocalStaffSession(staff);
+          void savePersistedStaffSession(null);
+          setActiveView('dashboard');
+        }}
+        onOwnerLogin={() => {
+          // STRICT SECURITY RULE: Keep Administration login in memory only
+          clearLocalStaffSession();
+          void savePersistedStaffSession(null);
+          setStaffSession(null);
+          lastAdminActivityRef.current = Date.now();
+          setLockNotice('');
+          setIsOwnerSession(true);
           setActiveView('dashboard');
         }}
       />
     );
   }
 
-  const actor = {
-    staffId: activeStaff.id,
-    name: activeStaff.name,
-    role: activeStaff.role,
-  };
-  const isPinAdmin = activeStaff.role === 'admin';
-  const canViewPurchasePrice = isPinAdmin || !storeSettings?.hidePurchasePriceForStaff;
+  const cfg = resolveStoreSettings(storeSettings);
+  const hasSecondaryDrawerItems =
+    perms.canManageCategories ||
+    perms.canViewReports ||
+    perms.canManageStaff ||
+    perms.canAccessAdminSettings;
 
-  const handleLockSession = () => {
-    setActiveStaff(null);
+  const handleLogoutSession = () => {
+    setIsOwnerSession(false);
+    setStaffSession(null);
+    clearLocalStaffSession();
+    void savePersistedStaffSession(null);
     setMobileMenuOpen(false);
     setLockNotice('');
   };
+
+  const handleToggleAutoPrint = (enabled: boolean) => {
+    setAutoPrintOnSave(enabled);
+    void saveOfflineKey('autoPrintOnSave', enabled);
+  };
+
+  const handleQueueOfflineProduct = async (
+    action: 'create' | 'update',
+    input: OfflineProductInput,
+    editingProduct: Product | null
+  ) => {
+    const existingMut = editingProduct
+      ? pendingProductMutationsRef.current.find((m) => m.id === editingProduct.id)
+      : undefined;
+
+    const mutation: PendingProductMutation =
+      action === 'update' && editingProduct
+        ? {
+            id: editingProduct.id,
+            action: existingMut?.action === 'create' ? 'create' : 'update',
+            input,
+            baseProduct: existingMut?.baseProduct || editingProduct,
+            actor,
+            queuedAt: Date.now(),
+          }
+        : {
+            id: generateProductId(),
+            action: 'create',
+            input,
+            actor,
+            queuedAt: Date.now(),
+          };
+
+    const nextQueue = await savePendingProductMutation(mutation);
+    pendingProductMutationsRef.current = nextQueue;
+    setPendingProductMutations(nextQueue);
+    const merged = applyPendingProducts(serverProductsRef.current, nextQueue);
+    setProducts(merged);
+    await saveOfflineKey('products', merged);
+  };
+
+  const handleRemovePendingProductMutation = async (productId: string) => {
+    const nextQueue = await removePendingProductMutation(productId);
+    pendingProductMutationsRef.current = nextQueue;
+    setPendingProductMutations(nextQueue);
+    const merged = applyPendingProducts(serverProductsRef.current, nextQueue);
+    setProducts(merged);
+    await saveOfflineKey('products', merged);
+  };
+
+  const handleQueueOfflineStaff = async (
+    mutation: Omit<PendingStaffMutation, 'queuedAt'>
+  ) => {
+    const fullMut: PendingStaffMutation = {
+      ...mutation,
+      queuedAt: Date.now(),
+    };
+    const nextQueue = await savePendingStaffMutation(fullMut);
+    pendingStaffMutationsRef.current = nextQueue;
+    setPendingStaffMutations(nextQueue);
+    const merged = applyPendingStaff(serverStaffRef.current, nextQueue);
+    setStaffList(merged);
+    await saveOfflineKey('staff', merged);
+  };
+
+  const handleUpdateOwnerAuth = async (record: OwnerCredentialsRecord) => {
+    await saveOfflineKey('ownerAuth', record);
+    setCustomOwnerAuth(record);
+    if (navigator.onLine && isDeviceAdmin) {
+      await saveOwnerCredentialsToFirestore(record);
+    }
+  };
+
+  const handleConnectGoogleSync = async () => {
+    setIsConnectingCloud(true);
+    try {
+      await signInWithGoogleDevice();
+    } catch {
+      // ignore closed popup
+    } finally {
+      setIsConnectingCloud(false);
+    }
+  };
+
+  const mobileTabs = [
+    { id: 'dashboard' as AppView, label: 'ড্যাশবোর্ড', icon: LayoutDashboard },
+    ...(perms.canUseCalculator
+      ? [{ id: 'calculator' as AppView, label: 'হিসাব', icon: Calculator }]
+      : []),
+    ...(perms.canViewInvoices
+      ? [{ id: 'vip-memos' as AppView, label: 'VIP মেমো', icon: BookmarkCheck }]
+      : []),
+    ...(perms.canViewProducts
+      ? [{ id: 'products' as AppView, label: 'পণ্য ও দাম', icon: Package }]
+      : []),
+  ];
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
@@ -487,11 +962,9 @@ function StoreApplication() {
           <OmorFoodMark className="w-10 h-10 shrink-0" />
           <div className="min-w-0">
             <div className="font-bold text-lg text-slate-900 leading-tight truncate">
-              {storeSettings?.storeName || 'ওমর ফুড'}
+              {cfg.storeName}
             </div>
-            <div className="text-xs text-slate-500 truncate">
-              {storeSettings?.storeAddress || 'কালিবাড়ী, ঠাকুরগাঁও'}
-            </div>
+            <div className="text-xs text-slate-500 truncate">{cfg.storeAddress}</div>
           </div>
         </div>
 
@@ -521,43 +994,61 @@ function StoreApplication() {
         </nav>
 
         <div className="p-4 border-t border-slate-100 space-y-3">
-          <div className="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
-            <div className="text-xs font-bold text-slate-900 truncate">{activeStaff.name}</div>
-            <div className="text-[11px] text-slate-500">
-              {isPinAdmin ? 'অ্যাডমিন অ্যাক্সেস' : 'স্টাফ অ্যাক্সেস'}
+          <div
+            className={`px-3 py-2.5 rounded-xl border ${
+              isOwnerSession
+                ? 'bg-slate-900 border-slate-800 text-white'
+                : 'bg-slate-50 border-slate-200/70 text-slate-900'
+            }`}
+          >
+            <div className="text-xs font-bold truncate flex items-center gap-1.5">
+              {isOwnerSession && <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+              <span className="truncate">{actor.name}</span>
+            </div>
+            <div
+              className={`text-[11px] truncate ${
+                isOwnerSession ? 'text-slate-300' : 'text-slate-500'
+              }`}
+            >
+              {getRoleLabel(actor.role)}
             </div>
           </div>
           <PWAInstallButton variant="subtle" />
           <button
             type="button"
-            onClick={handleLockSession}
+            onClick={handleLogoutSession}
             className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
           >
-            <Lock className="w-3.5 h-3.5" />
-            স্ক্রিন লক করুন
+            <LogOut className="w-3.5 h-3.5" />
+            লগআউট
           </button>
         </div>
       </aside>
 
-      {/* Mobile Top Bar (compact, single-row) */}
+      {/* Mobile Top Bar */}
       <header className="lg:hidden sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <OmorFoodMark className="w-8 h-8 shrink-0" />
-          <span className="font-bold text-base text-slate-900 truncate">
-            {storeSettings?.storeName || 'ওমর ফুড'}
-          </span>
+          <div className="min-w-0">
+            <span className="font-bold text-base text-slate-900 truncate block leading-tight">
+              {cfg.storeName}
+            </span>
+            <span className="text-[10px] text-slate-500 block leading-tight truncate">
+              {actor.name} · {perms.roleLabelEn}
+            </span>
+          </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <PWAInstallButton variant="compact" />
           <button
             type="button"
-            onClick={handleLockSession}
+            onClick={handleLogoutSession}
             className="min-h-[38px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <Lock className="w-3.5 h-3.5" />
-            লক
+            <LogOut className="w-3.5 h-3.5" />
+            লগআউট
           </button>
-          {isPinAdmin && (
+          {hasSecondaryDrawerItems && (
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
@@ -570,8 +1061,8 @@ function StoreApplication() {
         </div>
       </header>
 
-      {/* Mobile Admin Drawer */}
-      {mobileMenuOpen && isPinAdmin && (
+      {/* Mobile Role Drawer */}
+      {mobileMenuOpen && hasSecondaryDrawerItems && (
         <div className="lg:hidden fixed inset-x-0 top-14 z-40 bg-white border-b border-slate-200 shadow-lg p-3 grid grid-cols-2 gap-2">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -596,15 +1087,35 @@ function StoreApplication() {
         </div>
       )}
 
-      {/* Main Content Viewport */}
+      {/* Main Content */}
       <main className="flex-1 lg:pl-64 pb-20 lg:pb-8">
-        <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
+        <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8 space-y-5">
+          {!isAuthorizedDevice && isOnline && (perms.canManageStaff || perms.canAccessAdminSettings) && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs text-amber-900">
+                <Cloud className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  এই ব্রাউজারে Firebase ক্লাউড সিঙ্ক এখনও সংযুক্ত নেই। স্টাফ ও পণ্য তালিকা সব ডিভাইসে সিঙ্ক রাখতে Google অ্যাকাউন্ট সংযুক্ত করুন।
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleConnectGoogleSync()}
+                disabled={isConnectingCloud}
+                className="min-h-[36px] px-3.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold shrink-0 cursor-pointer"
+              >
+                {isConnectingCloud ? 'সংযুক্ত হচ্ছে...' : 'Google ক্লাউড সিঙ্ক যুক্ত করুন'}
+              </button>
+            </div>
+          )}
+
           {activeView === 'dashboard' && (
             <DashboardView
               products={products}
               categories={categories}
               staffList={staffList}
               priceHistory={priceHistory}
+              vipMemoCount={vipMemos.length}
               settings={storeSettings}
               actor={actor}
               onNavigate={(view) => {
@@ -618,16 +1129,64 @@ function StoreApplication() {
             />
           )}
 
-          {activeView === 'calculator' && (
+          {activeView === 'calculator' && perms.canUseCalculator && (
             <InvoiceCalculatorView
               products={products}
               categories={categories}
               settings={storeSettings}
-              staffName={activeStaff.name}
+              actor={actor}
+              isOnline={isOnline}
+              autoPrintOnSave={autoPrintOnSave}
+              onToggleAutoPrint={handleToggleAutoPrint}
+              onQueueOfflineProduct={handleQueueOfflineProduct}
+              onConvertToVipMemo={(draft) => {
+                setPendingVipDraft(draft);
+                setActiveView('vip-memos');
+              }}
             />
           )}
 
-          {activeView === 'products' && (
+          {activeView === 'vip-memos' && perms.canViewInvoices && (
+            <VipMemosView
+              products={products}
+              categories={categories}
+              settings={storeSettings}
+              settingsExists={settingsExists}
+              savedDriveFolderLink={storeSettings?.driveFolderLink || localDriveFolderLink}
+              actor={actor}
+              isOnline={isOnline}
+              vipCustomers={vipCustomers}
+              vipMemos={vipMemos}
+              initialDraft={pendingVipDraft}
+              autoPrintOnSave={autoPrintOnSave}
+              onToggleAutoPrint={handleToggleAutoPrint}
+              onClearInitialDraft={() => setPendingVipDraft(null)}
+              onDriveFolderLinkChanged={(link) => setLocalDriveFolderLink(link)}
+              onQueueOfflineProduct={handleQueueOfflineProduct}
+              onLocalMemoSaved={(customer, memo) => {
+                setVipCustomers((prev) => {
+                  const idx = prev.findIndex((c) => c.id === customer.id);
+                  if (idx >= 0) {
+                    return prev.map((c, i) => (i === idx ? customer : c));
+                  }
+                  return [customer, ...prev];
+                });
+                setVipMemos((prev) => [memo, ...prev.filter((m) => m.id !== memo.id)]);
+              }}
+              onLocalMemoUpdated={(memo) => {
+                setVipMemos((prev) => prev.map((m) => (m.id === memo.id ? memo : m)));
+              }}
+              onLocalMemoDeleted={(memoId) => {
+                setVipMemos((prev) => prev.filter((m) => m.id !== memoId));
+              }}
+              onDriveRecordsMerged={(customers, memos) => {
+                setVipCustomers(customers);
+                setVipMemos(memos);
+              }}
+            />
+          )}
+
+          {activeView === 'products' && perms.canViewProducts && (
             <ProductsView
               products={products}
               categories={categories}
@@ -635,11 +1194,15 @@ function StoreApplication() {
               actor={actor}
               isOnline={isOnline}
               pendingBarcodes={pendingBarcodes}
+              pendingProductMutations={pendingProductMutations}
+              onQueueOfflineProduct={handleQueueOfflineProduct}
+              onRemovePendingProductMutation={handleRemovePendingProductMutation}
+              onRetryPendingProducts={() => syncPendingProductsQueue(true)}
               onSavePendingBarcode={async (barcode) => {
                 const updated = await savePendingOfflineBarcode({
                   barcode,
                   scannedAt: Date.now(),
-                  scannedByName: activeStaff.name,
+                  scannedByName: actor.name,
                 });
                 setPendingBarcodes(updated);
               }}
@@ -652,38 +1215,52 @@ function StoreApplication() {
             />
           )}
 
-          {activeView === 'categories' && isPinAdmin && (
+          {activeView === 'categories' && perms.canManageCategories && (
             <CategoriesManager categories={categories} products={products} />
           )}
 
-          {activeView === 'staff' && isPinAdmin && (
+          {activeView === 'staff' && perms.canManageStaff && (
             <StaffManager
               staffList={staffList}
               authorizedEmails={authorizedEmails}
-              currentStaffId={activeStaff.id}
+              currentStaffId={actor.staffId}
+              isAuthorizedDevice={isAuthorizedDevice}
+              isOnline={isOnline}
+              pendingStaffCount={pendingStaffMutations.length}
+              onQueueOfflineStaff={handleQueueOfflineStaff}
+              onRetrySyncStaff={syncPendingStaffQueue}
             />
           )}
 
-          {activeView === 'history' && isPinAdmin && (
+          {activeView === 'history' && perms.canViewReports && (
             <PriceHistoryView
               priceHistory={priceHistory}
-              canViewPurchasePrice={canViewPurchasePrice}
+              products={products}
+              vipMemos={vipMemos}
+              canViewPurchasePrice={perms.canViewProfit}
             />
           )}
 
-          {activeView === 'settings' && isPinAdmin && (
-            <SettingsView settings={storeSettings} settingsExists={settingsExists} />
+          {activeView === 'settings' && perms.canAccessAdminSettings && (
+            <SettingsView
+              settings={storeSettings}
+              settingsExists={settingsExists}
+              autoPrintOnSave={autoPrintOnSave}
+              canManageMasterPassword={perms.canManageMasterPassword}
+              customOwnerAuth={customOwnerAuth}
+              onOwnerAuthUpdated={handleUpdateOwnerAuth}
+              onToggleAutoPrint={handleToggleAutoPrint}
+            />
           )}
         </div>
       </main>
 
-      {/* Mobile Bottom Tab Bar (Thumb-zone navigation, compact 60px) */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-3 h-[60px]">
-        {[
-          { id: 'dashboard' as AppView, label: 'ড্যাশবোর্ড', icon: LayoutDashboard },
-          { id: 'calculator' as AppView, label: 'হিসাব', icon: Calculator },
-          { id: 'products' as AppView, label: 'পণ্য ও দাম', icon: Package },
-        ].map((tab) => {
+      {/* Mobile Bottom Tab Bar */}
+      <nav
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 grid h-[60px]"
+        style={{ gridTemplateColumns: `repeat(${mobileTabs.length}, minmax(0, 1fr))` }}
+      >
+        {mobileTabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeView === tab.id;
           return (

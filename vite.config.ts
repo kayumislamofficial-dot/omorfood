@@ -21,9 +21,9 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'ওমর ফুড — স্মার্ট স্টোর',
-          short_name: 'ওমর ফুড',
-          description: 'ওমর ফুড (কালিবাড়ী, ঠাকুরগাঁও)-এর কেন্দ্রীয় পণ্য ডাটাবেস ও হিসাব ক্যালকুলেটর।',
+          name: 'OMAR FOOD — ওমর ফুড',
+          short_name: 'OMAR FOOD',
+          description: 'OMAR FOOD (ওমর ফুড, কালীবাড়ী, ঠাকুরগাঁও)-এর কেন্দ্রীয় পণ্য ডাটাবেস, VIP মেমো ও হিসাব সিস্টেম।',
           theme_color: '#1D4ED8',
           background_color: '#ffffff',
           display: 'standalone',
@@ -90,9 +90,6 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -115,10 +112,7 @@ export default defineConfig(() => {
       },
     },
     server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };

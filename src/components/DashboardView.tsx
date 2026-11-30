@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  BookmarkCheck,
   Calculator,
   Camera,
   FolderTree,
@@ -11,25 +13,27 @@ import {
   Users,
 } from 'lucide-react';
 import { formatBDT, formatBnDateTime, formatNumberBn, toBnDigits } from '../lib/format';
+import { getRoleLabel, getRolePermissions } from '../lib/permissions';
 import { seedStarterCategories } from '../services/storeService';
 import {
+  resolveStoreSettings,
+  type AppActorRole,
   type AppView,
   type Category,
   type PriceHistoryEntry,
   type Product,
   type StaffProfile,
-  type StaffRole,
   type StoreSettings,
 } from '../types/store';
-import { useState } from 'react';
 
 interface DashboardViewProps {
   products: Product[];
   categories: Category[];
   staffList: StaffProfile[];
   priceHistory: PriceHistoryEntry[];
+  vipMemoCount: number;
   settings: StoreSettings | null;
-  actor: { staffId: string; name: string; role: StaffRole };
+  actor: { staffId: string; name: string; role: AppActorRole };
   onNavigate: (view: AppView) => void;
   onOpenBarcodeSearch: () => void;
 }
@@ -39,13 +43,15 @@ export function DashboardView({
   categories,
   staffList,
   priceHistory,
+  vipMemoCount,
   settings,
   actor,
   onNavigate,
   onOpenBarcodeSearch,
 }: DashboardViewProps) {
-  const isAdmin = actor.role === 'admin';
-  const canViewPurchasePrice = isAdmin || !settings?.hidePurchasePriceForStaff;
+  const perms = getRolePermissions(actor.role);
+  const cfg = resolveStoreSettings(settings);
+  const canViewPurchasePrice = perms.canViewProfit;
   const [isSeeding, setIsSeeding] = useState(false);
 
   const lowStockProducts = products.filter(
@@ -65,29 +71,38 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
-      {/* Welcome & Quick Action Bar */}
       <div className="bg-gradient-to-br from-blue-800 via-blue-700 to-blue-600 rounded-2xl p-6 sm:p-7 text-white shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
           <div>
             <p className="text-xs font-medium text-blue-100">
-              স্বাগতম, {actor.name} · {isAdmin ? 'অ্যাডমিন অ্যাকাউন্ট' : 'স্টাফ অ্যাকাউন্ট'}
+              স্বাগতম, {actor.name} · {getRoleLabel(actor.role)}
             </p>
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight mt-1">
-              {settings?.storeName || 'ওমর ফুড'} ড্যাশবোর্ড
+              {cfg.storeName} ড্যাশবোর্ড
             </h2>
             <p className="text-sm text-blue-100 mt-1.5 max-w-xl">
-              কেন্দ্রীয় ডাটাবেস থেকে যেকোনো পণ্যের দাম খুঁজুন অথবা দ্রুত ক্যালকুলেটর দিয়ে ক্রেতার হিসাব ও প্রিন্ট তৈরি করুন।
+              কেন্দ্রীয় ডাটাবেস থেকে পণ্যের দাম খুঁজুন, দ্রুত হিসাব তৈরি করুন অথবা স্থায়ী VIP কাস্টমার মেমো সংরক্ষণ ও প্রিন্ট করুন।
             </p>
           </div>
 
           <div className="flex flex-wrap gap-2.5">
+            {perms.canUseCalculator && (
+              <button
+                type="button"
+                onClick={() => onNavigate('calculator')}
+                className="min-h-[46px] px-4 rounded-xl bg-white text-blue-800 hover:bg-blue-50 font-bold text-sm inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Calculator className="w-4 h-4" />
+                স্মার্ট হিসাব
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => onNavigate('calculator')}
-              className="min-h-[46px] px-5 rounded-xl bg-white text-blue-800 hover:bg-blue-50 font-bold text-sm inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+              onClick={() => onNavigate('vip-memos')}
+              className="min-h-[46px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
             >
-              <Calculator className="w-4 h-4" />
-              স্মার্ট হিসাব খুলুন
+              <BookmarkCheck className="w-4 h-4" />
+              VIP মেমো ({toBnDigits(vipMemoCount)})
             </button>
             <button
               type="button"
@@ -103,14 +118,13 @@ export function DashboardView({
               className="min-h-[46px] px-4 rounded-xl bg-blue-900/40 hover:bg-blue-900/60 border border-white/25 text-white font-semibold text-sm inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
             >
               <Camera className="w-4 h-4" />
-              বারকোড স্ক্যান
+              স্ক্যান
             </button>
           </div>
         </div>
       </div>
 
-      {/* First-Time Setup Helper if Categories are Empty */}
-      {isAdmin && categories.length === 0 && (
+      {perms.canManageCategories && categories.length === 0 && (
         <div className="bg-white rounded-2xl border border-blue-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
@@ -119,7 +133,7 @@ export function DashboardView({
             <div>
               <h3 className="text-base font-bold text-slate-900">দ্রুত শুরু করতে ক্যাটাগরি তৈরি করুন</h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                এখনও কোনো ক্যাটাগরি নেই। এক ক্লিকে বাংলাদেশের মুদি দোকানের প্রাথমিক ৮টি ক্যাটাগরি (চাল-ডাল, তেল, মসলা ইত্যাদি) যোগ করতে পারেন।
+                এখনও কোনো ক্যাটাগরি নেই। এক ক্লিকে বাংলাদেশের মুদি দোকানের প্রাথমিক ৮টি ক্যাটাগরি যোগ করতে পারেন।
               </p>
             </div>
           </div>
@@ -134,7 +148,6 @@ export function DashboardView({
         </div>
       )}
 
-      {/* 4 KPI Stat Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <button
           type="button"
@@ -153,17 +166,17 @@ export function DashboardView({
 
         <button
           type="button"
-          onClick={() => (isAdmin ? onNavigate('categories') : onNavigate('products'))}
+          onClick={() => onNavigate('vip-memos')}
           className="bg-white rounded-2xl border border-slate-200 p-5 text-left hover:border-blue-300 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-slate-500 text-xs font-semibold">
-            <span>মোট ক্যাটাগরি</span>
-            <FolderTree className="w-4 h-4 text-blue-700" />
+            <span>VIP মেমো</span>
+            <BookmarkCheck className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="text-2xl sm:text-3xl font-bold text-slate-900 font-mono-num mt-2">
-            {toBnDigits(categories.length)}
+            {toBnDigits(vipMemoCount)}
           </div>
-          <div className="text-xs text-slate-500 mt-1">সক্রিয় পণ্যের ধরন</div>
+          <div className="text-xs text-slate-500 mt-1">স্থায়ী VIP মেমো ও Drive ব্যাকআপ</div>
         </button>
 
         <button
@@ -185,23 +198,29 @@ export function DashboardView({
 
         <button
           type="button"
-          onClick={() => (isAdmin ? onNavigate('staff') : onNavigate('calculator'))}
+          onClick={() =>
+            onNavigate(perms.canManageCategories ? 'categories' : 'products')
+          }
           className="bg-white rounded-2xl border border-slate-200 p-5 text-left hover:border-blue-300 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-slate-500 text-xs font-semibold">
-            <span>সক্রিয় স্টাফ ও অ্যাডমিন</span>
-            <Users className="w-4 h-4 text-blue-700" />
+            <span>{perms.canManageCategories ? 'ক্যাটাগরি' : 'সক্রিয় স্টাফ'}</span>
+            {perms.canManageCategories ? (
+              <FolderTree className="w-4 h-4 text-blue-700" />
+            ) : (
+              <Users className="w-4 h-4 text-blue-700" />
+            )}
           </div>
           <div className="text-2xl sm:text-3xl font-bold text-slate-900 font-mono-num mt-2">
-            {toBnDigits(activeStaffCount)}
+            {toBnDigits(perms.canManageCategories ? categories.length : activeStaffCount)}
           </div>
-          <div className="text-xs text-slate-500 mt-1">পিন অ্যাক্সেস চালু রয়েছে</div>
+          <div className="text-xs text-slate-500 mt-1">
+            {perms.canManageCategories ? 'সক্রিয় পণ্যের ধরন' : 'নিবন্ধিত সক্রিয় স্টাফ'}
+          </div>
         </button>
       </div>
 
-      {/* Two Column Details: Low Stock + Recent Price Updates */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Low Stock Alert Card */}
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col">
           <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -242,14 +261,13 @@ export function DashboardView({
           </div>
         </div>
 
-        {/* Recent Price History Card */}
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col">
           <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <History className="w-4 h-4 text-blue-700" />
               <h3 className="text-base font-bold text-slate-900">সাম্প্রতিক মূল্য পরিবর্তন</h3>
             </div>
-            {isAdmin && (
+            {perms.canViewReports && (
               <button
                 type="button"
                 onClick={() => onNavigate('history')}

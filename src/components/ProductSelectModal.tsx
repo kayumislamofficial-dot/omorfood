@@ -1,15 +1,22 @@
 import { useMemo, useState } from 'react';
-import { Camera, Check, Package, Search, X } from 'lucide-react';
+import { Camera, Check, Package, PlusCircle, Search, X } from 'lucide-react';
 import { formatBDT, normalizeBarcode, toBnDigits } from '../lib/format';
-import { type Category, type Product } from '../types/store';
+import {
+  buildProductIndex,
+  lookupProductByBarcode,
+  searchProductsIndexed,
+} from '../lib/productIndex';
+import { type Category, type Product, type StoreSettings } from '../types/store';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 
 interface ProductSelectModalProps {
   isOpen: boolean;
   products: Product[];
   categories: Category[];
+  settings?: StoreSettings | null;
   onClose: () => void;
   onSelect: (product: Product) => void;
+  onSelectCustomProduct?: () => void;
 }
 
 const PAGE_SIZE = 30;
@@ -18,8 +25,10 @@ export function ProductSelectModal({
   isOpen,
   products,
   categories,
+  settings = null,
   onClose,
   onSelect,
+  onSelectCustomProduct,
 }: ProductSelectModalProps) {
   const [query, setQuery] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
@@ -27,21 +36,12 @@ export function ProductSelectModal({
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [scanError, setScanError] = useState('');
 
-  const filteredProducts = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return products.filter((p) => {
-      if (selectedCategoryId !== 'all' && p.categoryId !== selectedCategoryId) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        p.searchKeywords.includes(q) ||
-        p.nameBn.toLowerCase().includes(q) ||
-        p.nameEn.toLowerCase().includes(q) ||
-        p.barcode.toLowerCase().includes(q)
-      );
-    });
-  }, [products, query, selectedCategoryId]);
+  const productIndex = useMemo(() => buildProductIndex(products), [products]);
+
+  const filteredProducts = useMemo(
+    () => searchProductsIndexed(productIndex, query, selectedCategoryId),
+    [productIndex, query, selectedCategoryId]
+  );
 
   if (!isOpen) return null;
 
@@ -50,7 +50,7 @@ export function ProductSelectModal({
   const handleBarcodeMatch = (rawCode: string) => {
     const cleaned = normalizeBarcode(rawCode);
     setIsScannerOpen(false);
-    const match = products.find((p) => p.barcode.toLowerCase() === cleaned.toLowerCase());
+    const match = lookupProductByBarcode(productIndex, cleaned);
     if (match) {
       setScanError('');
       onSelect(match);
@@ -64,25 +64,38 @@ export function ProductSelectModal({
     <>
       <div className="fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
         <div className="bg-white w-full sm:max-w-2xl sm:rounded-2xl rounded-t-3xl border border-slate-200 shadow-2xl max-h-[88vh] flex flex-col overflow-hidden">
-          {/* Header */}
           <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4 bg-blue-50/50">
             <div>
               <h3 className="text-lg font-bold text-slate-900">পণ্য নির্বাচন করুন</h3>
               <p className="text-xs text-slate-500">
-                বাংলা/ইংরেজি নাম বা বারকোড দিয়ে খুঁজুন অথবা ক্যামেরায় স্ক্যান করুন
+                বাংলা/ইংরেজি নাম বা বারকোড দিয়ে খুঁজুন অথবা কাস্টম পণ্য যোগ করুন
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-w-[40px] min-h-[40px] rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
-              aria-label="বন্ধ করুন"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-2">
+              {onSelectCustomProduct && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onSelectCustomProduct();
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <PlusCircle className="w-3.5 h-3.5" />
+                  কাস্টম পণ্য
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-w-[40px] min-h-[40px] rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                aria-label="বন্ধ করুন"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
-          {/* Search & Scan Controls */}
           <div className="p-4 border-b border-slate-100 space-y-3">
             <div className="flex gap-2">
               <div className="relative flex-1">
@@ -116,7 +129,6 @@ export function ProductSelectModal({
               </div>
             )}
 
-            {/* Category Filter Tabs */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
               <button
                 type="button"
@@ -152,15 +164,24 @@ export function ProductSelectModal({
             </div>
           </div>
 
-          {/* Product Results */}
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
             {visibleProducts.length === 0 ? (
-              <div className="py-12 px-6 text-center">
-                <Package className="w-10 h-10 text-slate-300 mx-auto mb-2.5" />
+              <div className="py-12 px-6 text-center space-y-3">
+                <Package className="w-10 h-10 text-slate-300 mx-auto" />
                 <p className="text-sm font-semibold text-slate-700">কোনো পণ্য পাওয়া যায়নি</p>
-                <p className="text-xs text-slate-500 mt-1">
-                  সার্চ শব্দ পরিবর্তন করে দেখুন অথবা অন্য ক্যাটাগরি নির্বাচন করুন।
-                </p>
+                {onSelectCustomProduct && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onSelectCustomProduct();
+                    }}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <PlusCircle className="w-4 h-4" />
+                    কাস্টম পণ্য হিসেবে যোগ করুন
+                  </button>
+                )}
               </div>
             ) : (
               visibleProducts.map((product) => (
@@ -226,6 +247,7 @@ export function ProductSelectModal({
       <BarcodeScannerModal
         isOpen={isScannerOpen}
         title="হিসাবে পণ্য যোগ করতে স্ক্যান করুন"
+        settings={settings}
         onClose={() => setIsScannerOpen(false)}
         onScan={handleBarcodeMatch}
       />

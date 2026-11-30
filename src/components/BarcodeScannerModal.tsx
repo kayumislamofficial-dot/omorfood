@@ -2,10 +2,14 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { Camera, Keyboard, RefreshCw, X } from 'lucide-react';
 import { normalizeBarcode } from '../lib/format';
+import { FastScannerNative, isAndroidNative } from '../lib/nativeBridge';
+import { triggerScanFeedback } from '../lib/soundFeedback';
+import { resolveStoreSettings, type StoreSettings } from '../types/store';
 
 interface BarcodeScannerModalProps {
   isOpen: boolean;
   title?: string;
+  settings?: StoreSettings | null;
   onClose: () => void;
   onScan: (barcode: string) => void;
 }
@@ -13,6 +17,7 @@ interface BarcodeScannerModalProps {
 export function BarcodeScannerModal({
   isOpen,
   title = 'বারকোড স্ক্যান করুন',
+  settings = null,
   onClose,
   onScan,
 }: BarcodeScannerModalProps) {
@@ -20,12 +25,16 @@ export function BarcodeScannerModal({
   const regionId = `qr-reader-${rawId.replace(/[^a-zA-Z0-9]/g, '')}`;
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const handledRef = useRef(false);
+  const lastScanRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
 
   const [cameraError, setCameraError] = useState<string>('');
   const [isStarting, setIsStarting] = useState(false);
   const [manualCode, setManualCode] = useState('');
   const [restartKey, setRestartKey] = useState(0);
 
+  const cfg = resolveStoreSettings(settings);
+
+  // Use Ultra-Fast Native CameraX + ML Kit Scanner directly when running inside Android APK
   useEffect(() => {
     if (!isOpen) {
       handledRef.current = false;
@@ -37,14 +46,43 @@ export function BarcodeScannerModal({
     let cancelled = false;
     handledRef.current = false;
     setCameraError('');
+
+    if (isAndroidNative()) {
+      setIsStarting(true);
+      FastScannerNative.openScanner({
+        beepEnabled: cfg.scannerBeepEnabled,
+        vibrateEnabled: cfg.scannerVibrateEnabled,
+      })
+        .then((result) => {
+          if (cancelled) return;
+          setIsStarting(false);
+          if (result?.cancelled) {
+            onClose();
+            return;
+          }
+          const cleaned = normalizeBarcode(result?.barcode || '');
+          if (cleaned) {
+            onScan(cleaned);
+          } else {
+            onClose();
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          // Fall back gracefully to WebView / manual UI if native activity fails
+          setIsStarting(false);
+          setCameraError('ক্যামেরা চালু করা যায়নি। নিচে ম্যানুয়ালি বা USB স্ক্যানার দিয়ে বারকোড দিন।');
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    // Fast Web/PWA fallback scanner (no artificial delay)
     setIsStarting(true);
-
-    const startScanner = async () => {
-      await new Promise((r) => setTimeout(r, 120));
-      if (cancelled) return;
-
+    const startWebScanner = async () => {
       const element = document.getElementById(regionId);
-      if (!element) return;
+      if (!element || cancelled) return;
 
       try {
         const scanner = new Html5Qrcode(regionId);
@@ -52,19 +90,28 @@ export function BarcodeScannerModal({
         await scanner.start(
           { facingMode: 'environment' },
           {
-            fps: 12,
-            qrbox: { width: 250, height: 140 },
+            fps: 20,
+            qrbox: { width: 260, height: 140 },
             aspectRatio: 1.4,
           },
           (decodedText) => {
             if (handledRef.current || cancelled) return;
             const cleaned = normalizeBarcode(decodedText);
             if (!cleaned) return;
+            const now = Date.now();
+            if (lastScanRef.current.code === cleaned && now - lastScanRef.current.at < 1500) {
+              return;
+            }
+            lastScanRef.current = { code: cleaned, at: now };
             handledRef.current = true;
+            triggerScanFeedback({
+              beepEnabled: cfg.scannerBeepEnabled,
+              vibrateEnabled: cfg.scannerVibrateEnabled,
+            });
             onScan(cleaned);
           },
           () => {
-            // ignore per-frame decode misses
+            // ignore frame misses
           }
         );
         if (!cancelled) {
@@ -75,7 +122,9 @@ export function BarcodeScannerModal({
           setIsStarting(false);
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('notallowed')) {
-            setCameraError('ক্যামেরার অনুমতি পাওয়া যায়নি। ব্রাউজার সেটিংস থেকে ক্যামেরা Allow করুন অথবা নিচে ম্যানুয়ালি বারকোড লিখুন।');
+            setCameraError(
+              'ক্যামেরার অনুমতি পাওয়া যায়নি। ব্রাউজার/অ্যাপ সেটিংস থেকে ক্যামেরা Allow করুন অথবা নিচে ম্যানুয়ালি বারকোড দিন।'
+            );
           } else {
             setCameraError('ক্যামেরা চালু করা যায়নি। নিচে হাতে বা USB স্ক্যানার দিয়ে বারকোড দিন।');
           }
@@ -83,7 +132,7 @@ export function BarcodeScannerModal({
       }
     };
 
-    startScanner();
+    void startWebScanner();
 
     return () => {
       cancelled = true;
@@ -110,14 +159,23 @@ export function BarcodeScannerModal({
         }
       }
     };
-  }, [isOpen, regionId, onScan, restartKey]);
+  }, [isOpen, regionId, onScan, onClose, restartKey, cfg.scannerBeepEnabled, cfg.scannerVibrateEnabled]);
 
   if (!isOpen) return null;
+
+  // On native Android, CameraX activity runs full-screen so keep WebView modal minimal unless fallback error shows
+  if (isAndroidNative() && !cameraError) {
+    return null;
+  }
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = normalizeBarcode(manualCode);
     if (!cleaned) return;
+    triggerScanFeedback({
+      beepEnabled: cfg.scannerBeepEnabled,
+      vibrateEnabled: cfg.scannerVibrateEnabled,
+    });
     onScan(cleaned);
   };
 
@@ -145,10 +203,10 @@ export function BarcodeScannerModal({
         </div>
 
         <div className="p-5 space-y-4">
-          <div className="relative rounded-xl overflow-hidden bg-slate-950 border border-slate-200 min-h-[230px] flex items-center justify-center">
+          <div className="relative rounded-xl overflow-hidden bg-slate-950 border border-slate-200 min-h-[220px] flex items-center justify-center">
             <div id={regionId} className="w-full" />
             {isStarting && !cameraError && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/80 text-white text-sm gap-2">
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/75 text-white text-sm gap-2">
                 <RefreshCw className="w-5 h-5 animate-spin text-blue-400" />
                 <span>ক্যামেরা চালু হচ্ছে...</span>
               </div>

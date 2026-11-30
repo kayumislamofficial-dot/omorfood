@@ -1,142 +1,453 @@
-import { useMemo, useState } from 'react';
-import { FileText, Printer, Receipt, X } from 'lucide-react';
-import { formatBDT, formatNumberBn, toBnDigits } from '../lib/format';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  DEFAULT_STORE_SETTINGS,
+  Bluetooth,
+  BluetoothConnected,
+  Download,
+  FileText,
+  Printer,
+  Receipt,
+  RefreshCw,
+  Smartphone,
+  Unplug,
+  X,
+} from 'lucide-react';
+import {
+  disconnectAnyPrinter,
+  getCachedPrinterStatus,
+  isWebBluetoothSupported,
+  printCapturedThermalMemo,
+  refreshSavedPrinterStatus,
+  setActiveNativeSavedPrinter,
+  setupWebBluetoothPrinter,
+  subscribePrinterStatus,
+  type BluetoothPrinterStatus,
+} from '../lib/bluetoothPrinter';
+import { toBnDigits } from '../lib/format';
+import { buildMemoPdfBlob, type MemoRenderData } from '../lib/memoCanvas';
+import { isAndroidNative, PosPrinterNative } from '../lib/nativeBridge';
+import {
+  resolveStoreSettings,
   type CalculatorRow,
   type PrintLayoutMode,
+  type PrinterDeviceInfo,
   type StoreSettings,
+  type ThermalPaperSize,
+  type VipMemo,
 } from '../types/store';
+import { MemoPreviewSheet } from './MemoPreviewSheet';
 
 interface PrintInvoiceModalProps {
   isOpen: boolean;
-  rows: CalculatorRow[];
-  discount: number;
+  rows?: CalculatorRow[];
+  discount?: number;
+  deliveryCharge?: number;
+  vipMemo?: VipMemo | null;
+  customerInfo?: { name: string; address: string; phone: string };
   settings: StoreSettings | null;
   staffName: string;
+  autoPrintOnSave?: boolean;
+  onToggleAutoPrint?: (enabled: boolean) => void;
   onClose: () => void;
 }
 
 export function PrintInvoiceModal({
   isOpen,
-  rows,
-  discount,
+  rows = [],
+  discount = 0,
+  deliveryCharge = 0,
+  vipMemo = null,
+  customerInfo,
   settings,
   staffName,
+  autoPrintOnSave = false,
+  onToggleAutoPrint,
   onClose,
 }: PrintInvoiceModalProps) {
+  const cfg = resolveStoreSettings(settings);
   const [layoutMode, setLayoutMode] = useState<PrintLayoutMode>('a4');
+  const [paperWidth, setPaperWidth] = useState<ThermalPaperSize>(cfg.paperSize);
   const [tempBuyerName, setTempBuyerName] = useState('');
-
-  const activeItems = useMemo(
-    () => rows.filter((r) => r.product !== null && r.quantity > 0),
-    [rows]
+  const [tempBuyerAddress, setTempBuyerAddress] = useState('');
+  const [tempBuyerPhone, setTempBuyerPhone] = useState('');
+  const [printerStatus, setPrinterStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
   );
+  const [isThermalPrinting, setIsThermalPrinting] = useState(false);
 
-  const subtotal = useMemo(
-    () =>
-      activeItems.reduce(
-        (sum, r) => sum + (r.product ? r.product.sellingPrice * r.quantity : 0),
-        0
-      ),
-    [activeItems]
-  );
+  // Unified Bluetooth Setup & Status State
+  const [btStatus, setBtStatus] = useState<BluetoothPrinterStatus>(() => getCachedPrinterStatus());
+  const [showBtSetup, setShowBtSetup] = useState(false);
+  const [isBtBusy, setIsBtBusy] = useState(false);
+  const [nativeDevices, setNativeDevices] = useState<PrinterDeviceInfo[]>([]);
 
-  const safeDiscount = Math.max(0, Math.min(subtotal, discount));
-  const grandTotal = Math.max(0, subtotal - safeDiscount);
+  const thermalCaptureRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribePrinterStatus(() => {
+      setBtStatus(getCachedPrinterStatus());
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    void refreshSavedPrinterStatus().then(setBtStatus);
+  }, [isOpen]);
 
   const now = useMemo(() => new Date(), [isOpen]);
-  const slipRef = useMemo(() => {
+  const generatedSlipNo = useMemo(() => {
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
     const ss = String(now.getSeconds()).padStart(2, '0');
     return `OMR-${hh}${mm}${ss}`;
   }, [now]);
 
-  const dateStr = useMemo(
-    () =>
-      new Intl.DateTimeFormat('bn-BD', {
-        day: '2-digit',
-        month: 'long',
-        year: 'numeric',
-      }).format(now),
-    [now]
-  );
+  const memoData: MemoRenderData = useMemo(() => {
+    if (vipMemo) {
+      return {
+        memoNumber: vipMemo.memoNumber,
+        dateIso: vipMemo.memoDateIso,
+        customerName: vipMemo.customerName,
+        customerAddress: vipMemo.customerAddress,
+        customerPhone: vipMemo.customerPhone,
+        items: vipMemo.items,
+        subtotal: vipMemo.subtotal,
+        discount: vipMemo.discount,
+        deliveryCharge: vipMemo.deliveryCharge,
+        grandTotal: vipMemo.grandTotal,
+        staffName: vipMemo.staffName,
+      };
+    }
 
-  const timeStr = useMemo(
-    () =>
-      new Intl.DateTimeFormat('bn-BD', {
-        hour: '2-digit',
-        minute: '2-digit',
-      }).format(now),
-    [now]
-  );
+    const items = rows
+      .filter((r) => (r.isCustom ? r.customName.trim().length > 0 : r.product !== null) && r.quantity > 0)
+      .map((r) => {
+        const name = r.isCustom ? r.customName.trim() : r.product!.nameBn;
+        const unitPrice = Math.max(0, Number(r.unitPrice) || 0);
+        const qty = Math.max(0, Number(r.quantity) || 0);
+        return {
+          name,
+          quantity: qty,
+          unit: r.unit || r.product?.unit || 'পিস',
+          unitPrice,
+          totalPrice: unitPrice * qty,
+        };
+      });
+
+    const subtotal = items.reduce((sum, it) => sum + it.totalPrice, 0);
+    const safeDiscount = Math.max(0, Math.min(subtotal, discount));
+    const safeDelivery = Math.max(0, deliveryCharge);
+    const grandTotal = Math.max(0, subtotal - safeDiscount + safeDelivery);
+
+    return {
+      memoNumber: generatedSlipNo,
+      dateIso: now.toISOString(),
+      customerName: tempBuyerName.trim() || customerInfo?.name || '',
+      customerAddress: tempBuyerAddress.trim() || customerInfo?.address || '',
+      customerPhone: tempBuyerPhone.trim() || customerInfo?.phone || '',
+      items,
+      subtotal,
+      discount: safeDiscount,
+      deliveryCharge: safeDelivery,
+      grandTotal,
+      staffName,
+    };
+  }, [
+    vipMemo,
+    rows,
+    discount,
+    deliveryCharge,
+    generatedSlipNo,
+    now,
+    tempBuyerName,
+    tempBuyerAddress,
+    tempBuyerPhone,
+    customerInfo,
+    staffName,
+  ]);
 
   if (!isOpen) return null;
 
-  const storeName = settings?.storeName || DEFAULT_STORE_SETTINGS.storeName;
-  const storeAddress = settings?.storeAddress || DEFAULT_STORE_SETTINGS.storeAddress;
-  const storePhones = settings?.storePhones || DEFAULT_STORE_SETTINGS.storePhones;
-
-  const handlePrint = () => {
+  const handleSystemPrint = () => {
     window.print();
   };
 
+  const handleDownloadPdf = () => {
+    const blob = buildMemoPdfBlob(memoData, settings);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `OMAR_FOOD_Memo_${memoData.memoNumber}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleConnectWebBluetooth = async () => {
+    setPrinterStatus(null);
+    setIsBtBusy(true);
+    try {
+      const info = await setupWebBluetoothPrinter();
+      setBtStatus(getCachedPrinterStatus());
+      setShowBtSetup(false);
+      setPrinterStatus({
+        type: 'ok',
+        text: `Web Bluetooth প্রিন্টার "${info.name}" সংযুক্ত ও সেভ হয়েছে!`,
+      });
+    } catch (err) {
+      setPrinterStatus({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Web Bluetooth প্রিন্টার সংযুক্ত করা যায়নি।',
+      });
+    } finally {
+      setIsBtBusy(false);
+    }
+  };
+
+  const handleLoadNativePairedOrScan = async (scanNew: boolean) => {
+    setPrinterStatus(null);
+    if (!isAndroidNative()) {
+      await handleConnectWebBluetooth();
+      return;
+    }
+    setIsBtBusy(true);
+    try {
+      const res = scanNew
+        ? await PosPrinterNative.scanBluetoothPrinters()
+        : await PosPrinterNative.listBluetoothPrinters();
+      setNativeDevices(res.printers || []);
+      if (!res.printers || res.printers.length === 0) {
+        setPrinterStatus({
+          type: 'err',
+          text: scanNew
+            ? 'কাছাকাছি কোনো Bluetooth প্রিন্টার পাওয়া যায়নি। প্রিন্টারটি চালু আছে কিনা দেখুন।'
+            : 'কোনো Paired Bluetooth প্রিন্টার পাওয়া যায়নি। "নতুন স্ক্যান" চাপুন অথবা ফোনের Bluetooth সেটিংস থেকে Pair করুন।',
+        });
+      }
+    } catch (err) {
+      setPrinterStatus({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Bluetooth ডিভাইস খোঁজা যায়নি।',
+      });
+    } finally {
+      setIsBtBusy(false);
+    }
+  };
+
+  const handleSelectNativeDevice = async (device: PrinterDeviceInfo) => {
+    setPrinterStatus(null);
+    setIsBtBusy(true);
+    try {
+      await PosPrinterNative.connectBluetooth({ address: device.address, name: device.name });
+      await setActiveNativeSavedPrinter({ ...device, mode: 'native-spp' });
+      setBtStatus(getCachedPrinterStatus());
+      setShowBtSetup(false);
+      setPrinterStatus({
+        type: 'ok',
+        text: `Bluetooth SPP প্রিন্টার "${device.name}" (${paperWidth}) সংযুক্ত ও সেভ হয়েছে!`,
+      });
+    } catch (err) {
+      setPrinterStatus({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Bluetooth প্রিন্টারে সংযোগ পাওয়া যায়নি।',
+      });
+    } finally {
+      setIsBtBusy(false);
+    }
+  };
+
+  const handleDisconnectPrinter = async () => {
+    setIsBtBusy(true);
+    try {
+      await disconnectAnyPrinter();
+      setBtStatus(getCachedPrinterStatus());
+      setPrinterStatus({
+        type: 'ok',
+        text: 'Bluetooth প্রিন্টার সংযোগ বিচ্ছিন্ন করা হয়েছে।',
+      });
+    } finally {
+      setIsBtBusy(false);
+    }
+  };
+
+  const handleThermalPrint = async () => {
+    setPrinterStatus(null);
+    if (!btStatus.connected) {
+      // If browser without any connected Bluetooth printer, open Bluetooth setup or allow system print
+      if (!isAndroidNative() && !isWebBluetoothSupported()) {
+        setLayoutMode('thermal');
+        setTimeout(() => window.print(), 80);
+        return;
+      }
+      setShowBtSetup(true);
+      setPrinterStatus({
+        type: 'err',
+        text: 'আগে নিচের "Bluetooth Printer Setup" থেকে আপনার 80mm প্রিন্টার সংযুক্ত করুন।',
+      });
+      return;
+    }
+
+    setIsThermalPrinting(true);
+    try {
+      const result = await printCapturedThermalMemo(
+        thermalCaptureRef.current,
+        paperWidth,
+        memoData,
+        settings
+      );
+      setPrinterStatus({
+        type: 'ok',
+        text: `${result.printerName} (${result.transport}, ${paperWidth})-এ বাংলা মেমো ইমেজ সফলভাবে প্রিন্ট হয়েছে।`,
+      });
+    } catch (err) {
+      setPrinterStatus({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'POS প্রিন্টারে প্রিন্ট করা যায়নি। প্রিন্টারটি চালু ও সংযুক্ত আছে কিনা দেখুন।',
+      });
+    } finally {
+      setIsThermalPrinting(false);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden">
-        {/* Top Modal Controls (hidden during print) */}
-        <div className="no-print px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50">
+    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-4xl w-full max-h-[94vh] flex flex-col overflow-hidden">
+        {/* Top Controls (Hidden on Print) */}
+        <div className="no-print px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 bg-slate-50">
           <div>
-            <h3 className="text-lg font-bold text-slate-900">ইনভয়েস প্রিভিউ ও প্রিন্ট</h3>
-            <p className="text-xs text-slate-500">
-              এই রসিদ শুধুমাত্র প্রিন্টের জন্য; কোনো তথ্য ডাটাবেসে সংরক্ষণ করা হয় না।
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                {vipMemo
+                  ? `VIP মেমো প্রিন্ট (${toBnDigits(vipMemo.memoNumber)})`
+                  : 'OMAR FOOD মেমো প্রিভিউ ও প্রিন্ট'}
+              </h3>
+              {/* Connected / Disconnected Status Badge */}
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                  btStatus.connected
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-300'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    btStatus.connected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                  }`}
+                />
+                {btStatus.connected
+                  ? `Connected · ${btStatus.savedPrinter?.name || 'BT Printer'}`
+                  : 'Disconnected'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {vipMemo
+                ? 'সংরক্ষিত VIP কাস্টমার মেমো — রিপ্রিন্ট ও PDF ডাউনলোডের জন্য প্রস্তুত'
+                : 'সাধারণ হিসাব (ডাটাবেসে সেভ হয় না)'}
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* Layout Mode Switch */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Bluetooth Printer Setup Button */}
+            <button
+              type="button"
+              onClick={() => {
+                setShowBtSetup((v) => !v);
+                if (!showBtSetup && isAndroidNative() && nativeDevices.length === 0) {
+                  void handleLoadNativePairedOrScan(false);
+                }
+              }}
+              className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                btStatus.connected
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  : 'border-blue-300 bg-white text-blue-800 hover:bg-blue-50'
+              }`}
+            >
+              {btStatus.connected ? (
+                <BluetoothConnected className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Bluetooth className="w-3.5 h-3.5 text-blue-700" />
+              )}
+              Bluetooth Printer Setup
+            </button>
+
             <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl">
               <button
                 type="button"
                 onClick={() => setLayoutMode('a4')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
                   layoutMode === 'a4'
                     ? 'bg-white text-blue-700 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <FileText className="w-3.5 h-3.5" />
-                A4 প্রিন্ট
+                মেমো (A4)
               </button>
               <button
                 type="button"
                 onClick={() => setLayoutMode('thermal')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
                   layoutMode === 'thermal'
                     ? 'bg-white text-blue-700 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Receipt className="w-3.5 h-3.5" />
-                80mm থার্মাল
+                থার্মাল ({paperWidth})
               </button>
             </div>
 
+            <select
+              value={paperWidth}
+              onChange={(e) => setPaperWidth(e.target.value as ThermalPaperSize)}
+              aria-label="থার্মাল পেপার সাইজ"
+              className="min-h-[36px] px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold"
+            >
+              <option value="80mm">80mm POS</option>
+              <option value="58mm">58mm POS</option>
+            </select>
+
             <button
               type="button"
-              onClick={handlePrint}
-              disabled={activeItems.length === 0}
-              className="min-h-[40px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+              onClick={handleDownloadPdf}
+              disabled={memoData.items.length === 0}
+              className="min-h-[38px] px-3 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <Printer className="w-4 h-4" />
-              প্রিন্ট করুন
+              <Download className="w-3.5 h-3.5" />
+              PDF
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleThermalPrint()}
+              disabled={memoData.items.length === 0 || isThermalPrinting}
+              className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              {isThermalPrinting ? 'প্রিন্ট হচ্ছে...' : 'POS প্রিন্ট'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSystemPrint}
+              disabled={memoData.items.length === 0}
+              className="min-h-[38px] px-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              প্রিন্ট
             </button>
 
             <button
               type="button"
               onClick={onClose}
-              className="min-w-[40px] min-h-[40px] rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 flex items-center justify-center cursor-pointer"
+              className="min-w-[38px] min-h-[38px] rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 flex items-center justify-center cursor-pointer"
               aria-label="বন্ধ করুন"
             >
               <X className="w-5 h-5" />
@@ -144,154 +455,190 @@ export function PrintInvoiceModal({
           </div>
         </div>
 
-        {/* Optional Temporary Buyer Name Bar (not saved anywhere) */}
-        <div className="no-print px-5 py-3 border-b border-slate-100 bg-white flex flex-wrap items-center gap-3">
-          <label className="text-xs font-semibold text-slate-600 whitespace-nowrap">
-            রসিদে ক্রেতার নাম (ঐচ্ছিক, সংরক্ষণ হবে না):
-          </label>
-          <input
-            type="text"
-            value={tempBuyerName}
-            onChange={(e) => setTempBuyerName(e.target.value)}
-            placeholder="যেমন: নগদ ক্রেতা / নাম লিখুন..."
-            className="flex-1 min-w-[200px] min-h-[38px] px-3 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+        {/* Auto-Print on Save Strip */}
+        {onToggleAutoPrint && (
+          <div className="no-print px-4 sm:px-5 py-2 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="text-slate-600">
+              <strong className="text-slate-900">Auto-Print on Save:</strong> চালু থাকলে নতুন VIP
+              মেমো সেভ করার সাথে সাথে পপআপ ছাড়াই Bluetooth প্রিন্টারে প্রিন্ট হবে।
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoPrintOnSave}
+              onClick={() => onToggleAutoPrint(!autoPrintOnSave)}
+              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full font-bold transition-colors cursor-pointer ${
+                autoPrintOnSave
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+              }`}
+            >
+              <span>{autoPrintOnSave ? 'Auto-Print ON' : 'Auto-Print OFF'}</span>
+              <span
+                className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                  autoPrintOnSave ? 'bg-emerald-800 justify-end' : 'bg-slate-400 justify-start'
+                }`}
+              >
+                <span className="w-3 h-3 rounded-full bg-white block" />
+              </span>
+            </button>
+          </div>
+        )}
+
+        {/* Collapsible Bluetooth Setup Drawer (Supports Web Bluetooth BLE + Android Serial SPP) */}
+        {showBtSetup && (
+          <div className="no-print px-4 sm:px-5 py-3.5 border-b border-blue-200 bg-blue-50/70 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-blue-950 flex items-center gap-1.5">
+                <Bluetooth className="w-4 h-4 text-blue-700" />
+                Bluetooth 80mm POS প্রিন্টার সেটআপ (একবার সেভ করলেই স্বয়ংক্রিয়ভাবে মনে রাখবে)
+              </div>
+              {btStatus.connected && (
+                <button
+                  type="button"
+                  onClick={() => void handleDisconnectPrinter()}
+                  disabled={isBtBusy}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-red-200 text-red-600 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Unplug className="w-3.5 h-3.5" />
+                  সংযোগ বিচ্ছিন্ন
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isWebBluetoothSupported() && (
+                <button
+                  type="button"
+                  onClick={() => void handleConnectWebBluetooth()}
+                  disabled={isBtBusy}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Bluetooth className="w-3.5 h-3.5" />
+                  {isBtBusy ? 'খোঁজা হচ্ছে...' : 'Web Bluetooth (BLE) প্রিন্টার খুঁজুন'}
+                </button>
+              )}
+
+              {isAndroidNative() && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadNativePairedOrScan(false)}
+                    disabled={isBtBusy}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <BluetoothConnected className="w-3.5 h-3.5" />
+                    Paired Bluetooth (SPP)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadNativePairedOrScan(true)}
+                    disabled={isBtBusy}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isBtBusy ? 'animate-spin' : ''}`} />
+                    নতুন Bluetooth স্ক্যান
+                  </button>
+                </>
+              )}
+            </div>
+
+            {nativeDevices.length > 0 && (
+              <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 max-h-40 overflow-y-auto">
+                {nativeDevices.map((dev) => (
+                  <div
+                    key={dev.address}
+                    className="px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-900">{dev.name}</div>
+                      <div className="text-[11px] font-mono-num text-slate-500">{dev.address}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectNativeDevice(dev)}
+                      disabled={isBtBusy}
+                      className="px-3 py-1.5 rounded-lg bg-blue-700 text-white font-semibold cursor-pointer"
+                    >
+                      সংযুক্ত করুন
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!isWebBluetoothSupported() && !isAndroidNative() && (
+              <p className="text-[11px] text-amber-800">
+                এই ব্রাউজারে সরাসরি Web Bluetooth API নেই। Android ফোনে Chrome ব্রাউজার অথবা OMAR
+                FOOD APK অ্যাপ থেকে Bluetooth 80mm প্রিন্টার সংযুক্ত করা যাবে।
+              </p>
+            )}
+          </div>
+        )}
+
+        {printerStatus && (
+          <div
+            className={`no-print px-5 py-2.5 text-xs font-semibold border-b ${
+              printerStatus.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-amber-50 border-amber-200 text-amber-800'
+            }`}
+          >
+            {printerStatus.text}
+          </div>
+        )}
+
+        {/* Quick Optional Buyer Inputs for Temporary Calculator Prints */}
+        {!vipMemo && (
+          <div className="no-print px-4 sm:px-5 py-2.5 border-b border-slate-100 bg-white grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input
+              type="text"
+              value={tempBuyerName}
+              onChange={(e) => setTempBuyerName(e.target.value)}
+              placeholder="ক্রেতার নাম (ঐচ্ছিক)"
+              className="min-h-[36px] px-3 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+            <input
+              type="text"
+              value={tempBuyerAddress}
+              onChange={(e) => setTempBuyerAddress(e.target.value)}
+              placeholder="ঠিকানা (ঐচ্ছিক)"
+              className="min-h-[36px] px-3 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+            <input
+              type="tel"
+              value={tempBuyerPhone}
+              onChange={(e) => setTempBuyerPhone(e.target.value)}
+              placeholder="ফোন নম্বর (ঐচ্ছিক)"
+              className="min-h-[36px] px-3 rounded-lg border border-slate-300 text-xs font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
+        )}
+
+        {/* Printable Sheet Preview: block container prevents flex viewport height stretching & outer border clipping */}
+        <div className="flex-1 overflow-y-auto bg-slate-100 p-3 sm:p-6 block">
+          <MemoPreviewSheet
+            id="omor-print-root"
+            memoData={memoData}
+            settings={settings}
+            layoutMode={layoutMode}
+            paperWidth={paperWidth}
           />
         </div>
 
-        {/* Printable Sheet Preview Area */}
-        <div className="flex-1 overflow-y-auto bg-slate-100 p-4 sm:p-6 flex justify-center">
-          <div
-            id="omor-print-root"
-            className={`bg-white text-slate-900 border border-slate-200 shadow-sm ${
-              layoutMode === 'thermal'
-                ? 'thermal-mode w-[302px] p-4 text-xs'
-                : 'w-full max-w-[760px] p-7 sm:p-10 text-sm'
-            }`}
-          >
-            {/* Store Header matching the real Omor Food paper receipt */}
-            <div className="text-center border-b-2 border-blue-800 pb-3 mb-3">
-              <h1
-                className={`font-bold text-blue-800 tracking-tight ${
-                  layoutMode === 'thermal' ? 'text-2xl' : 'text-3xl'
-                }`}
-              >
-                {storeName}
-              </h1>
-              <p className="text-blue-900 font-semibold mt-0.5">{storeAddress}</p>
-              <p className="text-slate-700 text-xs mt-1 font-mono-num">
-                মোবাইল: {storePhones}
-              </p>
-            </div>
-
-            {/* Meta Info Row */}
-            <div
-              className={`grid gap-1.5 pb-3 mb-3 border-b border-slate-200 ${
-                layoutMode === 'thermal' ? 'grid-cols-1 text-[11px]' : 'grid-cols-2 text-xs'
-              }`}
-            >
-              <div>
-                <span className="font-semibold text-blue-900">নাম: </span>
-                <span>{tempBuyerName.trim() || 'নগদ ক্রেতা'}</span>
-              </div>
-              <div className={layoutMode === 'thermal' ? '' : 'text-right'}>
-                <span className="font-semibold text-blue-900">স্লিপ নং: </span>
-                <span className="font-mono-num">{toBnDigits(slipRef)}</span>
-              </div>
-              <div>
-                <span className="font-semibold text-blue-900">তারিখ: </span>
-                <span>{dateStr}</span>
-              </div>
-              <div className={layoutMode === 'thermal' ? '' : 'text-right'}>
-                <span className="font-semibold text-blue-900">সময়: </span>
-                <span>{timeStr}</span>
-              </div>
-            </div>
-
-            {/* Items Table matching "ক্র:নং | নাম | পরিমাণ | দর | টাকা" */}
-            <table className="w-full border-collapse">
-              <thead>
-                <tr className="bg-blue-50 text-blue-900 border-y border-blue-700">
-                  <th className="py-2 px-1.5 text-left font-bold border-r border-blue-200 w-10">
-                    ক্র:নং
-                  </th>
-                  <th className="py-2 px-2 text-left font-bold border-r border-blue-200">
-                    নাম
-                  </th>
-                  <th className="py-2 px-1.5 text-right font-bold border-r border-blue-200 whitespace-nowrap">
-                    পরিমাণ
-                  </th>
-                  {layoutMode === 'a4' && (
-                    <th className="py-2 px-2 text-right font-bold border-r border-blue-200 whitespace-nowrap">
-                      দর
-                    </th>
-                  )}
-                  <th className="py-2 px-1.5 text-right font-bold whitespace-nowrap">
-                    টাকা
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {activeItems.map((row, idx) => {
-                  const product = row.product!;
-                  const lineTotal = product.sellingPrice * row.quantity;
-                  return (
-                    <tr key={row.rowId} className="border-b border-slate-200">
-                      <td className="py-2 px-1.5 font-mono-num text-slate-700 border-r border-slate-200 align-top">
-                        {toBnDigits(idx + 1)}
-                      </td>
-                      <td className="py-2 px-2 border-r border-slate-200 align-top">
-                        <div className="font-medium text-slate-900">{product.nameBn}</div>
-                        {layoutMode === 'thermal' && (
-                          <div className="text-[10px] text-slate-500 font-mono-num">
-                            দর: {formatBDT(product.sellingPrice)} / {product.unit}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2 px-1.5 text-right font-mono-num whitespace-nowrap border-r border-slate-200 align-top">
-                        {formatNumberBn(row.quantity)} {product.unit}
-                      </td>
-                      {layoutMode === 'a4' && (
-                        <td className="py-2 px-2 text-right font-mono-num whitespace-nowrap border-r border-slate-200 align-top">
-                          {formatBDT(product.sellingPrice)}
-                        </td>
-                      )}
-                      <td className="py-2 px-1.5 text-right font-semibold font-mono-num whitespace-nowrap align-top">
-                        {formatBDT(lineTotal)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-
-            {/* Totals Summary */}
-            <div className="mt-4 pt-3 border-t-2 border-blue-800 space-y-1.5">
-              <div className="flex justify-between text-slate-700">
-                <span>মোট ({toBnDigits(activeItems.length)}টি পণ্য):</span>
-                <span className="font-mono-num font-semibold">{formatBDT(subtotal)}</span>
-              </div>
-              {safeDiscount > 0 && (
-                <div className="flex justify-between text-slate-700">
-                  <span>ছাড় / ডিসকাউন্ট:</span>
-                  <span className="font-mono-num font-semibold">- {formatBDT(safeDiscount)}</span>
-                </div>
-              )}
-              <div
-                className={`flex justify-between font-bold text-blue-900 pt-1.5 border-t border-slate-200 ${
-                  layoutMode === 'thermal' ? 'text-sm' : 'text-lg'
-                }`}
-              >
-                <span>সর্বমোট টাকা:</span>
-                <span className="font-mono-num">{formatBDT(grandTotal)}</span>
-              </div>
-            </div>
-
-            {/* Footer */}
-            <div className="mt-6 pt-3 border-t border-dashed border-slate-300 flex items-center justify-between text-[11px] text-slate-500">
-              <span>প্রস্তুতকারক: {staffName}</span>
-              <span>ধন্যবাদ, আবার আসবেন!</span>
-            </div>
-          </div>
+        {/* Hidden high-contrast B&W 80mm/58mm capture sheet used by html2canvas for POS thermal printing */}
+        <div
+          aria-hidden="true"
+          className="fixed -left-[9999px] top-0 pointer-events-none select-none bg-white"
+        >
+          <MemoPreviewSheet
+            ref={thermalCaptureRef}
+            memoData={memoData}
+            settings={settings}
+            layoutMode="thermal"
+            paperWidth={paperWidth}
+            highContrastBw
+          />
         </div>
       </div>
     </div>

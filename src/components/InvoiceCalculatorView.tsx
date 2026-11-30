@@ -1,36 +1,65 @@
 import { useMemo, useState } from 'react';
 import {
+  BookmarkPlus,
   Calculator,
   Camera,
   Eraser,
   Minus,
   Plus,
+  PlusCircle,
   Printer,
   Search,
   Trash2,
 } from 'lucide-react';
 import { formatBDT, normalizeBarcode, toBnDigits } from '../lib/format';
+import { type OfflineProductInput } from '../lib/offlineDb';
+import { getRolePermissions } from '../lib/permissions';
+import { buildProductIndex, lookupProductByBarcode } from '../lib/productIndex';
+import { triggerScanFeedback } from '../lib/soundFeedback';
 import {
+  PRODUCT_UNITS,
+  resolveStoreSettings,
+  type AppActorRole,
   type CalculatorRow,
   type Category,
   type Product,
   type StoreSettings,
 } from '../types/store';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { CustomProductModal, type CustomProductDraft } from './CustomProductModal';
 import { PrintInvoiceModal } from './PrintInvoiceModal';
 import { ProductSelectModal } from './ProductSelectModal';
+
+export interface InvoiceDraftTransfer {
+  rows: CalculatorRow[];
+  discount: number;
+  deliveryCharge: number;
+}
 
 interface InvoiceCalculatorViewProps {
   products: Product[];
   categories: Category[];
   settings: StoreSettings | null;
-  staffName: string;
+  actor: { staffId: string; name: string; role: AppActorRole };
+  isOnline: boolean;
+  autoPrintOnSave?: boolean;
+  onToggleAutoPrint?: (enabled: boolean) => void;
+  onConvertToVipMemo: (draft: InvoiceDraftTransfer) => void;
+  onQueueOfflineProduct?: (
+    action: 'create' | 'update',
+    input: OfflineProductInput,
+    editingProduct: Product | null
+  ) => Promise<void>;
 }
 
-function createEmptyRow(): CalculatorRow {
+export function createEmptyCalculatorRow(): CalculatorRow {
   return {
     rowId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     product: null,
+    isCustom: false,
+    customName: '',
+    unit: 'পিস',
+    unitPrice: 0,
     quantity: 1,
   };
 }
@@ -39,34 +68,51 @@ export function InvoiceCalculatorView({
   products,
   categories,
   settings,
-  staffName,
+  actor,
+  isOnline,
+  autoPrintOnSave = false,
+  onToggleAutoPrint,
+  onConvertToVipMemo,
+  onQueueOfflineProduct,
 }: InvoiceCalculatorViewProps) {
+  const cfg = resolveStoreSettings(settings);
+  const perms = getRolePermissions(actor.role);
+  const productIndex = useMemo(() => buildProductIndex(products), [products]);
+
   const [rows, setRows] = useState<CalculatorRow[]>(() => [
-    createEmptyRow(),
-    createEmptyRow(),
-    createEmptyRow(),
+    createEmptyCalculatorRow(),
+    createEmptyCalculatorRow(),
+    createEmptyCalculatorRow(),
   ]);
   const [discountInput, setDiscountInput] = useState<string>('');
+  const [deliveryChargeInput, setDeliveryChargeInput] = useState<string>('');
   const [activeRowId, setActiveRowId] = useState<string | null>(null);
   const [isQuickScanOpen, setIsQuickScanOpen] = useState(false);
+  const [isCustomModalOpen, setIsCustomModalOpen] = useState(false);
   const [isPrintOpen, setIsPrintOpen] = useState(false);
   const [quickBarcodeText, setQuickBarcodeText] = useState('');
   const [scanMessage, setScanMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
 
-  const selectedCount = useMemo(
-    () => rows.filter((r) => r.product !== null).length,
+  const activeRows = useMemo(
+    () =>
+      rows.filter(
+        (r) =>
+          (r.isCustom ? r.customName.trim().length > 0 : r.product !== null) &&
+          Number.isFinite(r.quantity) &&
+          r.quantity > 0
+      ),
     [rows]
   );
 
   const subtotal = useMemo(
     () =>
-      rows.reduce((sum, r) => {
-        if (!r.product || !Number.isFinite(r.quantity) || r.quantity <= 0) return sum;
-        return sum + r.product.sellingPrice * r.quantity;
+      activeRows.reduce((sum, r) => {
+        const price = Math.max(0, Number(r.unitPrice) || 0);
+        return sum + price * r.quantity;
       }, 0),
-    [rows]
+    [activeRows]
   );
 
   const discountAmount = useMemo(() => {
@@ -75,14 +121,28 @@ export function InvoiceCalculatorView({
     return Math.min(subtotal, parsed);
   }, [discountInput, subtotal]);
 
-  const grandTotal = Math.max(0, subtotal - discountAmount);
+  const deliveryChargeAmount = useMemo(() => {
+    const parsed = Number(deliveryChargeInput);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+    return parsed;
+  }, [deliveryChargeInput]);
+
+  const grandTotal = Math.max(0, subtotal - discountAmount + deliveryChargeAmount);
 
   const handleSelectProductForRow = (product: Product) => {
     if (!activeRowId) return;
     setRows((prev) =>
       prev.map((row) =>
         row.rowId === activeRowId
-          ? { ...row, product, quantity: row.quantity > 0 ? row.quantity : 1 }
+          ? {
+              ...row,
+              product,
+              isCustom: false,
+              customName: '',
+              unit: product.unit || 'পিস',
+              unitPrice: product.sellingPrice,
+              quantity: row.quantity > 0 ? row.quantity : 1,
+            }
           : row
       )
     );
@@ -90,10 +150,33 @@ export function InvoiceCalculatorView({
     setScanMessage(null);
   };
 
+  const handleAddCustomProduct = (draft: CustomProductDraft) => {
+    setRows((prev) => {
+      const emptyIdx = prev.findIndex((r) => !r.isCustom && r.product === null);
+      const nextRow: CalculatorRow = {
+        rowId: createEmptyCalculatorRow().rowId,
+        product: null,
+        isCustom: true,
+        customName: draft.name,
+        unit: draft.unit,
+        unitPrice: draft.unitPrice,
+        quantity: draft.quantity,
+      };
+      if (emptyIdx >= 0) {
+        return prev.map((r, i) => (i === emptyIdx ? nextRow : r));
+      }
+      return [...prev, nextRow];
+    });
+    setScanMessage({
+      type: 'ok',
+      text: `কাস্টম পণ্য "${draft.name}" হিসাবে যোগ করা হয়েছে (মূল ডাটাবেসে পরিবর্তন হয়নি)।`,
+    });
+  };
+
   const addScannedProduct = (rawCode: string) => {
     const cleaned = normalizeBarcode(rawCode);
     if (!cleaned) return;
-    const match = products.find((p) => p.barcode.toLowerCase() === cleaned.toLowerCase());
+    const match = lookupProductByBarcode(productIndex, cleaned);
     if (!match) {
       setScanMessage({
         type: 'err',
@@ -102,18 +185,32 @@ export function InvoiceCalculatorView({
       return;
     }
 
+    triggerScanFeedback({
+      beepEnabled: cfg.scannerBeepEnabled,
+      vibrateEnabled: cfg.scannerVibrateEnabled,
+    });
+
     setRows((prev) => {
-      const existingIdx = prev.findIndex((r) => r.product?.id === match.id);
+      const existingIdx = prev.findIndex((r) => !r.isCustom && r.product?.id === match.id);
       if (existingIdx >= 0) {
         return prev.map((r, i) =>
           i === existingIdx ? { ...r, quantity: Number((r.quantity + 1).toFixed(3)) } : r
         );
       }
-      const emptyIdx = prev.findIndex((r) => r.product === null);
+      const emptyIdx = prev.findIndex((r) => !r.isCustom && r.product === null);
+      const nextRow: CalculatorRow = {
+        rowId: createEmptyCalculatorRow().rowId,
+        product: match,
+        isCustom: false,
+        customName: '',
+        unit: match.unit || 'পিস',
+        unitPrice: match.sellingPrice,
+        quantity: 1,
+      };
       if (emptyIdx >= 0) {
-        return prev.map((r, i) => (i === emptyIdx ? { ...r, product: match, quantity: 1 } : r));
+        return prev.map((r, i) => (i === emptyIdx ? nextRow : r));
       }
-      return [...prev, { rowId: createEmptyRow().rowId, product: match, quantity: 1 }];
+      return [...prev, nextRow];
     });
 
     setScanMessage({
@@ -143,57 +240,79 @@ export function InvoiceCalculatorView({
     setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, quantity: parsed } : r)));
   };
 
+  const handleEditUnitPrice = (rowId: string, rawVal: string) => {
+    if (rawVal === '') {
+      setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, unitPrice: 0 } : r)));
+      return;
+    }
+    const parsed = Number(rawVal);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+    setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, unitPrice: parsed } : r)));
+  };
+
+  const handleEditUnit = (rowId: string, unit: string) => {
+    setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, unit } : r)));
+  };
+
   const handleRemoveRow = (rowId: string) => {
     setRows((prev) => {
       if (prev.length <= 1) {
-        return [createEmptyRow()];
+        return [createEmptyCalculatorRow()];
       }
       return prev.filter((r) => r.rowId !== rowId);
     });
   };
 
   const handleAddRow = () => {
-    setRows((prev) => [...prev, createEmptyRow()]);
+    setRows((prev) => [...prev, createEmptyCalculatorRow()]);
   };
 
   const handleClearAll = () => {
-    setRows([createEmptyRow(), createEmptyRow(), createEmptyRow()]);
+    setRows([createEmptyCalculatorRow(), createEmptyCalculatorRow(), createEmptyCalculatorRow()]);
     setDiscountInput('');
+    setDeliveryChargeInput('');
     setScanMessage(null);
     setQuickBarcodeText('');
   };
 
   return (
     <div className="space-y-5">
-      {/* Page Title & Quick Actions */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 text-blue-700 text-xs font-semibold mb-1">
               <Calculator className="w-4 h-4" />
-              তাৎক্ষণিক হিসাব ক্যালকুলেটর (শুধুমাত্র লোকাল মেমোরি)
+              তাৎক্ষণিক হিসাব ক্যালকুলেটর (অস্থায়ী — সেভ হয় না)
             </div>
             <h2 className="text-xl sm:text-2xl font-bold text-slate-900">
               স্মার্ট ইনভয়েস বিল্ডার ও ক্যালকুলেটর
             </h2>
             <p className="text-sm text-slate-500 mt-0.5">
-              প্রতিটি সারিতে পণ্য বাছাই করুন অথবা বারকোড স্ক্যান করুন। মোট হিসাব স্বয়ংক্রিয়ভাবে তৈরি হবে।
+              পণ্য বাছাই করুন, কাস্টম পণ্য যোগ করুন এবং প্রতিটি সারির দর ও পরিমাণ প্রয়োজনমতো পরিবর্তন করুন।
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsCustomModalOpen(true)}
+              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+            >
+              <PlusCircle className="w-4 h-4" />
+              কাস্টম পণ্য
+            </button>
             <button
               type="button"
               onClick={() => setIsQuickScanOpen(true)}
-              className="min-h-[44px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+              className="min-h-[44px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
             >
               <Camera className="w-4 h-4" />
-              বারকোড স্ক্যান
+              স্ক্যান
             </button>
             <button
               type="button"
               onClick={handleClearAll}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+              className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Eraser className="w-4 h-4" />
               সব মুছুন
@@ -201,16 +320,15 @@ export function InvoiceCalculatorView({
             <button
               type="button"
               onClick={() => setIsPrintOpen(true)}
-              disabled={selectedCount === 0}
-              className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+              disabled={activeRows.length === 0}
+              className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
             >
               <Printer className="w-4 h-4" />
-              প্রিন্ট করুন
+              প্রিন্ট
             </button>
           </div>
         </div>
 
-        {/* Fast Barcode Entry Bar (USB Scanner or Manual Barcode) */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -224,14 +342,14 @@ export function InvoiceCalculatorView({
               type="text"
               value={quickBarcodeText}
               onChange={(e) => setQuickBarcodeText(e.target.value)}
-              placeholder="সরাসরি বারকোড নম্বর লিখে বা USB স্ক্যানারে স্ক্যান করে Enter চাপুন..."
+              placeholder="বারকোড নম্বর লিখে বা USB স্ক্যানারে স্ক্যান করে Enter চাপুন..."
               className="w-full min-h-[44px] pl-10 pr-4 rounded-xl border border-slate-300 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
           <button
             type="submit"
             disabled={!quickBarcodeText.trim()}
-            className="min-h-[44px] px-5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 disabled:opacity-50 text-sm font-semibold whitespace-nowrap cursor-pointer transition-colors"
+            className="min-h-[44px] px-5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 disabled:opacity-50 text-sm font-semibold whitespace-nowrap cursor-pointer"
           >
             বারকোডে যোগ করুন
           </button>
@@ -250,29 +368,28 @@ export function InvoiceCalculatorView({
         )}
       </div>
 
-      {/* Star Tech PC Builder-style Product Rows */}
+      {/* Product Rows with Editable Unit Price & Unit */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        {/* Desktop Header */}
         <div className="hidden md:grid md:grid-cols-12 gap-3 px-5 py-3 bg-blue-50/70 border-b border-slate-200 text-xs font-bold text-blue-900">
           <div className="col-span-1">ক্র:নং</div>
-          <div className="col-span-4">পণ্যের নাম ও একক</div>
-          <div className="col-span-2 text-right">বিক্রির দাম</div>
+          <div className="col-span-4">মালের বিবরণ ও একক</div>
+          <div className="col-span-2 text-right">দর (সম্পাদনাযোগ্য)</div>
           <div className="col-span-2 text-center">পরিমাণ</div>
-          <div className="col-span-2 text-right">উপমোট</div>
-          <div className="col-span-1 text-right">অ্যাকশন</div>
+          <div className="col-span-2 text-right">টাকা</div>
+          <div className="col-span-1 text-right">মুছুন</div>
         </div>
 
         <div className="divide-y divide-slate-100">
           {rows.map((row, index) => {
-            const product = row.product;
-            const rowSubtotal = product ? product.sellingPrice * row.quantity : 0;
+            const hasItem = row.isCustom ? row.customName.trim().length > 0 : row.product !== null;
+            const displayName = row.isCustom ? row.customName : row.product?.nameBn || '';
+            const rowSubtotal = hasItem ? Math.max(0, row.unitPrice) * Math.max(0, row.quantity) : 0;
 
             return (
               <div
                 key={row.rowId}
                 className="p-4 sm:px-5 sm:py-4 grid grid-cols-1 md:grid-cols-12 gap-3 md:items-center hover:bg-slate-50/70 transition-colors"
               >
-                {/* Serial & Mobile Title Row */}
                 <div className="md:col-span-1 flex items-center justify-between md:justify-start">
                   <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs font-mono-num">
                     {toBnDigits(index + 1)}
@@ -287,45 +404,67 @@ export function InvoiceCalculatorView({
                   </button>
                 </div>
 
-                {/* Product Name + Choose Button */}
-                <div className="md:col-span-4 flex items-center justify-between gap-3">
+                {/* Product Name + Unit + Choose */}
+                <div className="md:col-span-4 flex items-center justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    {product ? (
+                    {hasItem ? (
                       <>
                         <div className="font-semibold text-sm text-slate-900 truncate">
-                          {product.nameBn}
+                          {displayName}
                         </div>
-                        <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
-                          <span>{product.categoryName}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>একক: {product.unit}</span>
+                        <div className="flex items-center gap-2 mt-1">
+                          <span className="text-[11px] text-slate-500">
+                            {row.isCustom ? 'কাস্টম পণ্য' : row.product?.categoryName}
+                          </span>
+                          <select
+                            value={row.unit}
+                            onChange={(e) => handleEditUnit(row.rowId, e.target.value)}
+                            className="px-1.5 py-0.5 rounded-md border border-slate-300 bg-white text-[11px] font-semibold text-slate-700"
+                          >
+                            {PRODUCT_UNITS.map((u) => (
+                              <option key={u} value={u}>
+                                {u}
+                              </option>
+                            ))}
+                            {!PRODUCT_UNITS.includes(row.unit as (typeof PRODUCT_UNITS)[number]) && (
+                              <option value={row.unit}>{row.unit}</option>
+                            )}
+                          </select>
                         </div>
                       </>
                     ) : (
                       <div className="text-sm text-slate-400 font-medium">
-                        এখনও কোনো পণ্য নির্বাচন করা হয়নি
+                        পণ্য বাছুন বা কাস্টম যোগ করুন
                       </div>
                     )}
                   </div>
                   <button
                     type="button"
                     onClick={() => setActiveRowId(row.rowId)}
-                    className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      product
+                    className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                      hasItem
                         ? 'border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
                         : 'bg-blue-700 text-white hover:bg-blue-800'
                     }`}
                   >
-                    {product ? 'পরিবর্তন' : 'পণ্য বাছুন'}
+                    {hasItem ? 'পরিবর্তন' : 'পণ্য বাছুন'}
                   </button>
                 </div>
 
-                {/* Unit Selling Price */}
-                <div className="md:col-span-2 flex md:block items-center justify-between">
-                  <span className="md:hidden text-xs text-slate-500">বিক্রির দাম:</span>
-                  <div className="md:text-right font-mono-num text-sm font-semibold text-slate-800">
-                    {product ? formatBDT(product.sellingPrice) : '—'}
-                  </div>
+                {/* Editable Unit Price (only affects this invoice) */}
+                <div className="md:col-span-2 flex md:justify-end items-center justify-between gap-2">
+                  <span className="md:hidden text-xs text-slate-500">দর (৳):</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    disabled={!hasItem}
+                    value={hasItem ? (row.unitPrice === 0 ? '0' : row.unitPrice) : ''}
+                    onChange={(e) => handleEditUnitPrice(row.rowId, e.target.value)}
+                    placeholder="—"
+                    className="w-28 md:w-full max-w-[115px] min-h-[38px] px-2.5 rounded-xl border border-slate-300 bg-white text-right text-sm font-bold font-mono-num text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
+                    aria-label="একক দর"
+                  />
                 </div>
 
                 {/* Quantity Controls */}
@@ -334,9 +473,9 @@ export function InvoiceCalculatorView({
                   <div className="inline-flex items-center rounded-xl border border-slate-300 bg-white overflow-hidden">
                     <button
                       type="button"
-                      disabled={!product}
+                      disabled={!hasItem}
                       onClick={() => handleStepQty(row.rowId, -1)}
-                      className="min-w-[38px] min-h-[38px] flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                      className="min-w-[34px] min-h-[38px] flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
                       aria-label="পরিমাণ কমান"
                     >
                       <Minus className="w-3.5 h-3.5" />
@@ -345,17 +484,17 @@ export function InvoiceCalculatorView({
                       type="number"
                       step="any"
                       min="0"
-                      disabled={!product}
+                      disabled={!hasItem}
                       value={row.quantity === 0 ? '' : row.quantity}
                       onChange={(e) => handleManualQty(row.rowId, e.target.value)}
-                      className="w-16 text-center text-sm font-bold font-mono-num text-slate-900 focus:outline-none disabled:bg-slate-50"
+                      className="w-14 text-center text-sm font-bold font-mono-num text-slate-900 focus:outline-none disabled:bg-slate-50"
                       aria-label="পরিমাণ"
                     />
                     <button
                       type="button"
-                      disabled={!product}
+                      disabled={!hasItem}
                       onClick={() => handleStepQty(row.rowId, 1)}
-                      className="min-w-[38px] min-h-[38px] flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                      className="min-w-[34px] min-h-[38px] flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
                       aria-label="পরিমাণ বাড়ান"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -365,9 +504,9 @@ export function InvoiceCalculatorView({
 
                 {/* Subtotal */}
                 <div className="md:col-span-2 flex md:block items-center justify-between">
-                  <span className="md:hidden text-xs text-slate-500">উপমোট:</span>
+                  <span className="md:hidden text-xs text-slate-500">টাকা:</span>
                   <div className="md:text-right font-mono-num text-sm font-bold text-blue-700">
-                    {product ? formatBDT(rowSubtotal) : '৳ ০'}
+                    {hasItem ? formatBDT(rowSubtotal) : '৳ ০'}
                   </div>
                 </div>
 
@@ -376,7 +515,7 @@ export function InvoiceCalculatorView({
                   <button
                     type="button"
                     onClick={() => handleRemoveRow(row.rowId)}
-                    className="min-w-[38px] min-h-[38px] rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer transition-colors"
+                    className="min-w-[38px] min-h-[38px] rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer"
                     title="সারি মুছুন"
                     aria-label="সারি মুছুন"
                   >
@@ -388,63 +527,85 @@ export function InvoiceCalculatorView({
           })}
         </div>
 
-        {/* Add More Product Row Bar */}
         <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={handleAddRow}
-            className="min-h-[42px] px-4 rounded-xl border border-blue-300 bg-white hover:bg-blue-50 text-blue-700 text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            আরও পণ্য যোগ করুন
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleAddRow}
+              className="min-h-[40px] px-4 rounded-xl border border-blue-300 bg-white hover:bg-blue-50 text-blue-700 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              নতুন সারি
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsCustomModalOpen(true)}
+              className="min-h-[40px] px-4 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-700 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <PlusCircle className="w-4 h-4" />
+              কাস্টম পণ্য যোগ
+            </button>
+          </div>
           <span className="text-xs text-slate-500">
-            নির্বাচিত পণ্য: <strong className="text-slate-900 font-mono-num">{toBnDigits(selectedCount)}</strong>টি
+            সক্রিয় পণ্য: <strong className="text-slate-900 font-mono-num">{toBnDigits(activeRows.length)}</strong>টি
           </span>
         </div>
       </div>
 
-      {/* Summary & Grand Total Card */}
+      {/* Totals with Discount & Optional Delivery Charge */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6">
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-end">
-          <div className="space-y-3">
-            <label className="block text-sm font-semibold text-slate-700">
-              ছাড় / ডিসকাউন্ট (টাকায়, ঐচ্ছিক)
-            </label>
-            <div className="flex items-center gap-3 max-w-xs">
-              <input
-                type="number"
-                min="0"
-                step="any"
-                value={discountInput}
-                onChange={(e) => setDiscountInput(e.target.value)}
-                placeholder="০"
-                className="w-full min-h-[46px] px-4 rounded-xl border border-slate-300 text-base font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-              {discountInput && (
-                <button
-                  type="button"
-                  onClick={() => setDiscountInput('')}
-                  className="min-h-[46px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-                >
-                  রিসেট
-                </button>
-              )}
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  ছাড় / ডিসকাউন্ট (৳, ঐচ্ছিক)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={discountInput}
+                  onChange={(e) => setDiscountInput(e.target.value)}
+                  placeholder="০"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  ডেলিভারি চার্জ (৳, ঐচ্ছিক)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={deliveryChargeInput}
+                  onChange={(e) => setDeliveryChargeInput(e.target.value)}
+                  placeholder="০"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
             </div>
             <p className="text-xs text-slate-500">
-              নোট: পেজ রিফ্রেশ করলে বা "সব মুছুন" চাপলে এই হিসাব মুছে যাবে; পণ্যের মূল ডাটাবেসে কোনো পরিবর্তন হবে না।
+              সতর্কতা: সাধারণ ক্যালকুলেটর হিসাব অস্থায়ী — ডাটাবেসে সেভ হয় না। মূল পণ্যের দামও অপরিবর্তিত থাকে। স্থায়ী মেমো রাখতে "VIP মেমো হিসেবে সেভ" ব্যবহার করুন।
             </p>
           </div>
 
-          <div className="bg-blue-50/70 rounded-2xl border border-blue-200/80 p-5 space-y-2.5">
+          <div className="bg-blue-50/70 rounded-2xl border border-blue-200/80 p-5 space-y-2">
             <div className="flex items-center justify-between text-sm text-slate-700">
-              <span>মোট উপমোট</span>
+              <span>মোট উপমোট (Subtotal)</span>
               <span className="font-mono-num font-semibold">{formatBDT(subtotal)}</span>
             </div>
             <div className="flex items-center justify-between text-sm text-slate-700">
-              <span>ছাড় / ডিসকাউন্ট</span>
+              <span>ছাড় (-)</span>
               <span className="font-mono-num font-semibold text-slate-900">
                 - {formatBDT(discountAmount)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-sm text-slate-700">
+              <span>ডেলিভারি চার্জ (+)</span>
+              <span className="font-mono-num font-semibold text-slate-900">
+                + {formatBDT(deliveryChargeAmount)}
               </span>
             </div>
             <div className="pt-2.5 border-t border-blue-200 flex items-center justify-between">
@@ -453,23 +614,30 @@ export function InvoiceCalculatorView({
                 {formatBDT(grandTotal)}
               </span>
             </div>
-            <div className="pt-2 flex flex-wrap gap-2.5">
+            <div className="pt-2.5 flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={handleClearAll}
-                className="flex-1 min-h-[46px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                disabled={activeRows.length === 0}
+                onClick={() =>
+                  onConvertToVipMemo({
+                    rows: activeRows,
+                    discount: discountAmount,
+                    deliveryCharge: deliveryChargeAmount,
+                  })
+                }
+                className="flex-1 min-h-[44px] px-3.5 rounded-xl border border-blue-300 bg-white hover:bg-blue-50 disabled:opacity-50 text-blue-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Eraser className="w-4 h-4" />
-                সব মুছুন
+                <BookmarkPlus className="w-4 h-4" />
+                VIP মেমো সেভ
               </button>
               <button
                 type="button"
                 onClick={() => setIsPrintOpen(true)}
-                disabled={selectedCount === 0}
-                className="flex-1 min-h-[46px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                disabled={activeRows.length === 0}
+                className="flex-1 min-h-[44px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
-                প্রিন্ট ইনভয়েস
+                মেমো প্রিন্ট
               </button>
             </div>
           </div>
@@ -481,13 +649,29 @@ export function InvoiceCalculatorView({
         isOpen={activeRowId !== null}
         products={products}
         categories={categories}
+        settings={settings}
         onClose={() => setActiveRowId(null)}
         onSelect={handleSelectProductForRow}
+        onSelectCustomProduct={() => setIsCustomModalOpen(true)}
+      />
+
+      <CustomProductModal
+        isOpen={isCustomModalOpen}
+        categories={categories}
+        canSaveToDatabase={perms.canAddProducts}
+        canViewProfit={perms.canViewProfit}
+        isOnline={isOnline}
+        actor={actor}
+        onClose={() => setIsCustomModalOpen(false)}
+        onAddToInvoice={handleAddCustomProduct}
+        onSavedToDb={(msg) => setScanMessage({ type: 'ok', text: msg })}
+        onQueueOfflineProduct={onQueueOfflineProduct}
       />
 
       <BarcodeScannerModal
         isOpen={isQuickScanOpen}
         title="হিসাবে যোগ করতে বারকোড স্ক্যান করুন"
+        settings={settings}
         onClose={() => setIsQuickScanOpen(false)}
         onScan={(code) => {
           setIsQuickScanOpen(false);
@@ -499,8 +683,11 @@ export function InvoiceCalculatorView({
         isOpen={isPrintOpen}
         rows={rows}
         discount={discountAmount}
+        deliveryCharge={deliveryChargeAmount}
         settings={settings}
-        staffName={staffName}
+        staffName={actor.name}
+        autoPrintOnSave={autoPrintOnSave}
+        onToggleAutoPrint={onToggleAutoPrint}
         onClose={() => setIsPrintOpen(false)}
       />
     </div>

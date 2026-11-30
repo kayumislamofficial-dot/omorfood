@@ -49,10 +49,10 @@
   background: #94a3b8;
 }
 
-/* Print Styles for A4 & 80mm Thermal Receipt */
+/* Print Styles for A4 Memo & 58mm/80mm Thermal Receipts */
 @media print {
   @page {
-    margin: 8mm;
+    margin: 6mm;
   }
 
   body * {
@@ -69,17 +69,25 @@
     left: 0 !important;
     top: 0 !important;
     width: 100% !important;
+    max-width: 100% !important;
     background: #ffffff !important;
     color: #0f172a !important;
-    padding: 0 !important;
+    padding: 4mm !important;
     margin: 0 !important;
     box-shadow: none !important;
-    border: none !important;
   }
 
-  #omor-print-root.thermal-mode {
+  #omor-print-root.thermal-mode.thermal-58 {
+    width: 54mm !important;
+    max-width: 54mm !important;
+    padding: 2mm !important;
+    font-size: 10px !important;
+  }
+
+  #omor-print-root.thermal-mode.thermal-80 {
     width: 76mm !important;
     max-width: 76mm !important;
+    padding: 2.5mm !important;
     font-size: 11px !important;
   }
 

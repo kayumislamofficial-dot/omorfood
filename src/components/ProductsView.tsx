@@ -3,19 +3,33 @@ import {
   AlertCircle,
   Barcode,
   Camera,
+  Cloud,
   Edit3,
   Package,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
 } from 'lucide-react';
 import { formatBDT, formatNumberBn, normalizeBarcode, toBnDigits } from '../lib/format';
-import { type PendingOfflineBarcode } from '../lib/offlineDb';
+import { getRolePermissions } from '../lib/permissions';
+import {
+  type OfflineProductInput,
+  type PendingOfflineBarcode,
+  type PendingProductMutation,
+} from '../lib/offlineDb';
+import {
+  buildProductIndex,
+  lookupProductByBarcode,
+  searchProductsIndexed,
+} from '../lib/productIndex';
+import { triggerScanFeedback } from '../lib/soundFeedback';
 import { deleteProduct } from '../services/storeService';
 import {
+  resolveStoreSettings,
+  type AppActorRole,
   type Category,
   type Product,
-  type StaffRole,
   type StoreSettings,
 } from '../types/store';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
@@ -25,9 +39,17 @@ interface ProductsViewProps {
   products: Product[];
   categories: Category[];
   settings: StoreSettings | null;
-  actor: { staffId: string; name: string; role: StaffRole };
+  actor: { staffId: string; name: string; role: AppActorRole };
   isOnline?: boolean;
   pendingBarcodes?: PendingOfflineBarcode[];
+  pendingProductMutations?: PendingProductMutation[];
+  onQueueOfflineProduct?: (
+    action: 'create' | 'update',
+    input: OfflineProductInput,
+    editingProduct: Product | null
+  ) => Promise<void>;
+  onRemovePendingProductMutation?: (productId: string) => Promise<void>;
+  onRetryPendingProducts?: () => Promise<void>;
   onSavePendingBarcode?: (barcode: string) => Promise<void>;
   onRemovePendingBarcode?: (barcode: string) => Promise<void>;
   initialScanPrompt?: boolean;
@@ -43,13 +65,20 @@ export function ProductsView({
   actor,
   isOnline = true,
   pendingBarcodes = [],
+  pendingProductMutations = [],
+  onQueueOfflineProduct,
+  onRemovePendingProductMutation,
+  onRetryPendingProducts,
   onSavePendingBarcode,
   onRemovePendingBarcode,
   initialScanPrompt = false,
   onClearScanPrompt,
 }: ProductsViewProps) {
-  const isAdmin = actor.role === 'admin';
-  const canViewPurchasePrice = isAdmin || !settings?.hidePurchasePriceForStaff;
+  const perms = getRolePermissions(actor.role);
+  const cfg = resolveStoreSettings(settings);
+  const canViewPurchasePrice = perms.canViewProfit;
+  const hasAnyRowAction = perms.canEditProducts || perms.canDeleteProducts;
+  const productIndex = useMemo(() => buildProductIndex(products), [products]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState('all');
@@ -62,21 +91,10 @@ export function ProductsView({
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  const filteredProducts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return products.filter((p) => {
-      if (selectedCategoryId !== 'all' && p.categoryId !== selectedCategoryId) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        p.searchKeywords.includes(q) ||
-        p.nameBn.toLowerCase().includes(q) ||
-        p.nameEn.toLowerCase().includes(q) ||
-        p.barcode.toLowerCase().includes(q)
-      );
-    });
-  }, [products, searchQuery, selectedCategoryId]);
+  const filteredProducts = useMemo(
+    () => searchProductsIndexed(productIndex, searchQuery, selectedCategoryId),
+    [productIndex, searchQuery, selectedCategoryId]
+  );
 
   const visibleProducts = filteredProducts.slice(0, visibleLimit);
 
@@ -86,7 +104,12 @@ export function ProductsView({
     onClearScanPrompt?.();
     if (!cleaned) return;
 
-    const match = products.find((p) => p.barcode.toLowerCase() === cleaned.toLowerCase());
+    triggerScanFeedback({
+      beepEnabled: cfg.scannerBeepEnabled,
+      vibrateEnabled: cfg.scannerVibrateEnabled,
+    });
+
+    const match = lookupProductByBarcode(productIndex, cleaned);
     if (match) {
       setSearchQuery(cleaned);
       setSelectedCategoryId('all');
@@ -98,15 +121,12 @@ export function ProductsView({
       setSearchQuery(cleaned);
       setPrefillBarcode(cleaned);
       setEditingProduct(null);
-      if (!isOnline) {
+      if (perms.canAddProducts) {
         setFeedback({
           type: 'warn',
-          text: `"${cleaned}" বারকোডের পণ্য লোকাল ডাটাবেসে পাওয়া যায়নি। অফলাইনে নতুন পণ্য যোগ করা যাবে না; অনলাইনে পরে যোগ করার জন্য সেভ করে রাখতে পারেন।`,
-        });
-      } else if (isAdmin) {
-        setFeedback({
-          type: 'warn',
-          text: `"${cleaned}" বারকোডের কোনো পণ্য পাওয়া যায়নি। চাইলে নতুন পণ্য হিসেবে যোগ করতে পারেন।`,
+          text: isOnline
+            ? `"${cleaned}" বারকোডের কোনো পণ্য পাওয়া যায়নি। চাইলে নতুন পণ্য হিসেবে যোগ করতে পারেন।`
+            : `"${cleaned}" বারকোডের পণ্য পাওয়া যায়নি। চাইলে এখনই অফলাইনে যোগ করতে পারেন (নেট অন হলে অটো সিঙ্ক হবে)।`,
         });
       } else {
         setFeedback({
@@ -119,10 +139,24 @@ export function ProductsView({
 
   const handleConfirmDelete = async () => {
     if (!confirmDelete) return;
+    if (confirmDelete.pendingSync && onRemovePendingProductMutation) {
+      setIsDeleting(true);
+      try {
+        await onRemovePendingProductMutation(confirmDelete.id);
+        setFeedback({
+          type: 'ok',
+          text: `"${confirmDelete.nameBn}" অফলাইন তালিকা থেকে সরানো হয়েছে।`,
+        });
+        setConfirmDelete(null);
+      } finally {
+        setIsDeleting(false);
+      }
+      return;
+    }
     if (!isOnline) {
       setFeedback({
         type: 'warn',
-        text: 'অফলাইন অবস্থায় পণ্য মুছে ফেলা যাবে না। ইন্টারনেট সংযোগ চালু করে আবার চেষ্টা করুন।',
+        text: 'আগে থেকে সিঙ্ক করা পণ্য অফলাইনে মুছে ফেলা যাবে না। ইন্টারনেট সংযোগ চালু করে আবার চেষ্টা করুন।',
       });
       setConfirmDelete(null);
       return;
@@ -147,7 +181,6 @@ export function ProductsView({
 
   return (
     <div className="space-y-5">
-      {/* Header & Big Search Bar */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
@@ -156,24 +189,22 @@ export function ProductsView({
               মোট {toBnDigits(products.length)}টি পণ্য · বাংলা, ইংরেজি বা বারকোড দিয়ে খুঁজুন
             </p>
           </div>
-          {isAdmin && (
+          {perms.canAddProducts && (
             <button
               type="button"
-              disabled={!isOnline}
               onClick={() => {
                 setEditingProduct(null);
                 setPrefillBarcode('');
                 setIsFormOpen(true);
               }}
-              className="min-h-[44px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+              className="min-h-[44px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              {isOnline ? 'নতুন পণ্য যোগ করুন' : 'নতুন পণ্য যোগ (অনলাইন প্রয়োজন)'}
+              {isOnline ? 'নতুন পণ্য যোগ করুন' : 'নতুন পণ্য যোগ (অফলাইন মোড)'}
             </button>
           )}
         </div>
 
-        {/* Large Search Bar + Barcode Scan */}
         <div className="flex flex-col sm:flex-row gap-2.5">
           <div className="relative flex-1">
             <Search className="w-5 h-5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -198,7 +229,6 @@ export function ProductsView({
           </button>
         </div>
 
-        {/* Category Filter Tabs */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           <button
             type="button"
@@ -242,36 +272,88 @@ export function ProductsView({
             }`}
           >
             <span>{feedback.text}</span>
-            {feedback.type === 'warn' && prefillBarcode && !isOnline && onSavePendingBarcode && (
-              <button
-                type="button"
-                onClick={() => {
-                  void onSavePendingBarcode(prefillBarcode).then(() => {
-                    setFeedback({
-                      type: 'ok',
-                      text: `"${prefillBarcode}" বারকোডটি অনলাইনে পরে যোগ করার জন্য সেভ করা হয়েছে।`,
+            {feedback.type === 'warn' &&
+              perms.canAddProducts &&
+              prefillBarcode &&
+              !isOnline &&
+              onSavePendingBarcode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onSavePendingBarcode(prefillBarcode).then(() => {
+                      setFeedback({
+                        type: 'ok',
+                        text: `"${prefillBarcode}" বারকোডটি অনলাইনে পরে যোগ করার জন্য সেভ করা হয়েছে।`,
+                      });
+                      setPrefillBarcode('');
                     });
-                    setPrefillBarcode('');
-                  });
-                }}
-                className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold cursor-pointer"
-              >
-                পরে যোগ করার জন্য সেভ করুন
-              </button>
-            )}
-            {feedback.type === 'warn' && isAdmin && isOnline && prefillBarcode && (
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  পরে যোগ করার জন্য সেভ করুন
+                </button>
+              )}
+            {feedback.type === 'warn' && perms.canAddProducts && prefillBarcode && (
               <button
                 type="button"
                 onClick={() => setIsFormOpen(true)}
                 className="px-3 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-semibold cursor-pointer"
               >
-                এই বারকোডে পণ্য যোগ করুন
+                {isOnline ? 'এই বারকোডে পণ্য যোগ করুন' : 'অফলাইনে পণ্যটি যোগ করুন'}
               </button>
             )}
           </div>
         )}
 
-        {isAdmin && isOnline && pendingBarcodes.length > 0 && (
+        {pendingProductMutations.length > 0 && (
+          <div className="rounded-xl px-4 py-3 bg-amber-50 border border-amber-200 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                <Cloud className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  {toBnDigits(pendingProductMutations.length)}টি পণ্য অফলাইনে সেভ রয়েছে (নেট চালু হলে অটো সিঙ্ক হবে)
+                </span>
+              </div>
+              {isOnline && onRetryPendingProducts && (
+                <button
+                  type="button"
+                  onClick={() => void onRetryPendingProducts()}
+                  className="px-3 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  এখনই সিঙ্ক করুন
+                </button>
+              )}
+            </div>
+            {pendingProductMutations.some((m) => m.syncError) && (
+              <div className="space-y-1.5 pt-1 border-t border-amber-200">
+                {pendingProductMutations
+                  .filter((m) => m.syncError)
+                  .map((m) => (
+                    <div
+                      key={m.id}
+                      className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-700 bg-white border border-red-200 rounded-lg px-2.5 py-1.5"
+                    >
+                      <span>
+                        <strong>{m.input.nameBn}:</strong> {m.syncError}
+                      </span>
+                      {onRemovePendingProductMutation && (
+                        <button
+                          type="button"
+                          onClick={() => void onRemovePendingProductMutation(m.id)}
+                          className="text-red-700 font-semibold hover:underline cursor-pointer"
+                        >
+                          অফলাইন কিউ থেকে বাদ দিন
+                        </button>
+                      )}
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {perms.canAddProducts && isOnline && pendingBarcodes.length > 0 && (
           <div className="rounded-xl px-4 py-3 bg-blue-50 border border-blue-200 space-y-2">
             <div className="text-xs font-bold text-blue-900">
               অফলাইনে স্ক্যান করা অজানা বারকোড ({toBnDigits(pendingBarcodes.length)}টি) — এখন যোগ করতে পারেন:
@@ -311,7 +393,6 @@ export function ProductsView({
         )}
       </div>
 
-      {/* Product List */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
         {visibleProducts.length === 0 ? (
           <div className="py-14 px-6 text-center">
@@ -325,7 +406,6 @@ export function ProductsView({
           </div>
         ) : (
           <>
-            {/* Desktop Table */}
             <div className="hidden lg:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
@@ -337,7 +417,7 @@ export function ProductsView({
                     <th className="py-3 px-4 text-right">বিক্রির দাম</th>
                     {canViewPurchasePrice && <th className="py-3 px-4 text-right">লাভ</th>}
                     <th className="py-3 px-4 text-right">স্টক</th>
-                    {isAdmin && <th className="py-3 px-4 text-right">অ্যাকশন</th>}
+                    {hasAnyRowAction && <th className="py-3 px-4 text-right">অ্যাকশন</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
@@ -361,10 +441,15 @@ export function ProductsView({
                               </div>
                             )}
                             <div className="min-w-0">
-                              <div className="font-semibold text-slate-900">{p.nameBn}</div>
-                              {p.nameEn && (
-                                <div className="text-xs text-slate-500">{p.nameEn}</div>
-                              )}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-slate-900">{p.nameBn}</span>
+                                {p.pendingSync && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                                    অফলাইন · সিঙ্ক বাকি
+                                  </span>
+                                )}
+                              </div>
+                              {p.nameEn && <div className="text-xs text-slate-500">{p.nameEn}</div>}
                             </div>
                           </div>
                         </td>
@@ -405,29 +490,33 @@ export function ProductsView({
                             <span className="text-slate-400">আনলিমিটেড</span>
                           )}
                         </td>
-                        {isAdmin && (
+                        {hasAnyRowAction && (
                           <td className="py-3 px-4 text-right">
                             <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingProduct(p);
-                                  setPrefillBarcode('');
-                                  setIsFormOpen(true);
-                                }}
-                                className="p-2 rounded-lg text-blue-700 hover:bg-blue-50 cursor-pointer"
-                                title="সম্পাদনা"
-                              >
-                                <Edit3 className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDelete(p)}
-                                className="p-2 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
-                                title="মুছুন"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                              {perms.canEditProducts && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingProduct(p);
+                                    setPrefillBarcode('');
+                                    setIsFormOpen(true);
+                                  }}
+                                  className="p-2 rounded-lg text-blue-700 hover:bg-blue-50 cursor-pointer"
+                                  title="সম্পাদনা"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                              )}
+                              {perms.canDeleteProducts && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDelete(p)}
+                                  className="p-2 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                  title="মুছুন"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         )}
@@ -438,7 +527,6 @@ export function ProductsView({
               </table>
             </div>
 
-            {/* Mobile / Tablet Cards */}
             <div className="lg:hidden divide-y divide-slate-100">
               {visibleProducts.map((p) => {
                 const profit = p.sellingPrice - p.purchasePrice;
@@ -447,7 +535,14 @@ export function ProductsView({
                   <div key={p.id} className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <h4 className="font-bold text-slate-900 text-base">{p.nameBn}</h4>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h4 className="font-bold text-slate-900 text-base">{p.nameBn}</h4>
+                          {p.pendingSync && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                              অফলাইন · সিঙ্ক বাকি
+                            </span>
+                          )}
+                        </div>
                         <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
                           {p.nameEn && (
                             <>
@@ -489,28 +584,32 @@ export function ProductsView({
                         )}
                       </div>
 
-                      {isAdmin && (
+                      {hasAnyRowAction && (
                         <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingProduct(p);
-                              setPrefillBarcode('');
-                              setIsFormOpen(true);
-                            }}
-                            className="min-h-[36px] px-3 rounded-lg bg-blue-50 text-blue-700 font-semibold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                            এডিট
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDelete(p)}
-                            className="min-h-[36px] px-2.5 rounded-lg bg-red-50 text-red-600 inline-flex items-center cursor-pointer"
-                            aria-label="মুছুন"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {perms.canEditProducts && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingProduct(p);
+                                setPrefillBarcode('');
+                                setIsFormOpen(true);
+                              }}
+                              className="min-h-[36px] px-3 rounded-lg bg-blue-50 text-blue-700 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              এডিট
+                            </button>
+                          )}
+                          {perms.canDeleteProducts && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(p)}
+                              className="min-h-[36px] px-2.5 rounded-lg bg-red-50 text-red-600 inline-flex items-center cursor-pointer"
+                              aria-label="মুছুন"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -534,15 +633,18 @@ export function ProductsView({
         )}
       </div>
 
-      {/* Product Add/Edit Modal */}
       <ProductFormModal
         isOpen={isFormOpen}
         editingProduct={editingProduct}
         initialBarcode={prefillBarcode}
         categories={categories}
         existingProducts={products}
+        settings={settings}
+        isOnline={isOnline}
+        canViewProfit={canViewPurchasePrice}
         actor={actor}
         onClose={() => setIsFormOpen(false)}
+        onQueueOfflineProduct={onQueueOfflineProduct}
         onSaved={(msg) => {
           setFeedback({ type: 'ok', text: msg });
           if (prefillBarcode && onRemovePendingBarcode) {
@@ -551,10 +653,10 @@ export function ProductsView({
         }}
       />
 
-      {/* Camera Barcode Scanner */}
       <BarcodeScannerModal
         isOpen={isScannerOpen}
         title="বারকোড দিয়ে পণ্য খুঁজুন"
+        settings={settings}
         onClose={() => {
           setIsScannerOpen(false);
           onClearScanPrompt?.();
@@ -562,7 +664,6 @@ export function ProductsView({
         onScan={handleScanLookup}
       />
 
-      {/* Delete Confirmation Modal */}
       {confirmDelete && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 max-w-sm w-full p-6 space-y-4 shadow-xl">

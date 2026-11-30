@@ -9,22 +9,27 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { generateSaltHex, hashPin, verifyPin } from '../lib/crypto';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   buildSearchKeywords,
   isSafeImageUrl,
   isValidBarcodeFormat,
   normalizeBarcode,
+  normalizePhone,
 } from '../lib/format';
 import {
   DEFAULT_STORE_SETTINGS,
+  type AppActorRole,
   type AuthorizedEmail,
   type Category,
+  type OwnerCredentialsRecord,
   type Product,
   type StaffProfile,
   type StaffRole,
   type StoreSettings,
+  type VipCustomer,
+  type VipMemo,
+  type VipMemoItem,
 } from '../types/store';
 
 function requireUid(): string {
@@ -37,6 +42,31 @@ function requireUid(): string {
 
 function clampString(val: string, max: number): string {
   return val.trim().slice(0, max);
+}
+
+export function generateProductId(): string {
+  return doc(collection(db, 'products')).id;
+}
+
+export function generateStaffId(): string {
+  return doc(collection(db, 'staff')).id;
+}
+
+export function normalizeStaffCode(code: string): string {
+  return code.trim().replace(/\s+/g, '');
+}
+
+export function isTransientNetworkError(err: unknown): boolean {
+  if (!navigator.onLine) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes('offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('network') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('failed to get document') ||
+    msg.includes('deadline-exceeded')
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -148,7 +178,8 @@ export interface ProductInput {
 
 export async function createProduct(
   input: ProductInput,
-  actor: { staffId: string; name: string; role: StaffRole }
+  actor: { staffId: string; name: string; role: AppActorRole },
+  fixedProductId?: string
 ): Promise<string> {
   const uid = requireUid();
   const nameBn = clampString(input.nameBn, 120);
@@ -171,17 +202,26 @@ export async function createProduct(
     throw new Error('ছবির লিংক অবশ্যই https:// দিয়ে শুরু হতে হবে।');
   }
 
-  const productRef = doc(collection(db, 'products'));
+  const productRef = fixedProductId
+    ? doc(db, 'products', fixedProductId)
+    : doc(collection(db, 'products'));
   const historyRef = doc(collection(db, 'priceHistory'));
   const searchKeywords = buildSearchKeywords(nameBn, nameEn, barcode);
   const updatedByName = clampString(actor.name, 80) || 'অ্যাডমিন';
 
   try {
     await runTransaction(db, async (tx) => {
+      if (fixedProductId) {
+        const existingProduct = await tx.get(productRef);
+        if (existingProduct.exists()) {
+          return;
+        }
+      }
+
       if (barcode) {
         const barcodeRef = doc(db, 'barcodes', barcode);
         const existingBarcode = await tx.get(barcodeRef);
-        if (existingBarcode.exists()) {
+        if (existingBarcode.exists() && existingBarcode.data()?.productId !== productRef.id) {
           throw new Error('DUPLICATE_BARCODE');
         }
         tx.set(barcodeRef, {
@@ -239,7 +279,7 @@ export async function createProduct(
 export async function updateProduct(
   existingProduct: Product,
   input: ProductInput,
-  actor: { staffId: string; name: string; role: StaffRole }
+  actor: { staffId: string; name: string; role: AppActorRole }
 ): Promise<void> {
   const uid = requireUid();
   const nameBn = clampString(input.nameBn, 120);
@@ -257,7 +297,7 @@ export async function updateProduct(
   if (!nameBn) throw new Error('পণ্যের বাংলা নাম আবশ্যক।');
   if (!input.categoryId || !categoryName) throw new Error('একটি ক্যাটাগরি নির্বাচন করুন।');
   if (!isValidBarcodeFormat(newBarcode)) {
-    throw new Error('বারকোডে শুধুমাত্র ইংরেজি অক্ষর, সংখ্যা, -, _, . ব্যবহার করা যাবে।');
+    throw new Error('বারকোডে শুধাত্র ইংরেজি অক্ষর, সংখ্যা, -, _, . ব্যবহার করা যাবে।');
   }
   if (!isSafeImageUrl(imageUrl)) {
     throw new Error('ছবির লিংক অবশ্যই https:// দিয়ে শুরু হতে হবে।');
@@ -366,54 +406,58 @@ export async function deleteProduct(product: Product): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Staff & PIN Profiles
+// Staff Profiles (Name + Unique Staff ID + RBAC Role) & Master Owner Auth
 // ---------------------------------------------------------------------------
-async function ensureUniquePin(pin: string, excludeStaffId?: string): Promise<void> {
+async function ensureUniqueStaffCode(staffCode: string, excludeStaffId?: string): Promise<void> {
+  const target = staffCode.trim().toLowerCase();
   const snapshot = await getDocs(collection(db, 'staff'));
   for (const docSnap of snapshot.docs) {
     if (excludeStaffId && docSnap.id === excludeStaffId) continue;
-    const staff = docSnap.data() as StaffProfile;
-    const matches = await verifyPin(pin, staff.pinSalt, staff.pinHash);
-    if (matches) {
-      throw new Error('DUPLICATE_PIN');
+    const data = docSnap.data() as Partial<StaffProfile>;
+    const existingCode = (data.staffCode || docSnap.id || '').trim().toLowerCase();
+    if (existingCode === target) {
+      throw new Error('DUPLICATE_STAFF_CODE');
     }
   }
 }
 
-export async function createStaffProfile(params: {
-  name: string;
-  role: StaffRole;
-  pin: string;
-}): Promise<string> {
+export async function createStaffProfile(
+  params: {
+    name: string;
+    staffCode: string;
+    role: StaffRole;
+    isActive?: boolean;
+  },
+  fixedStaffId?: string
+): Promise<string> {
   const uid = requireUid();
   const name = clampString(params.name, 80);
-  const pin = params.pin.trim();
+  const staffCode = clampString(normalizeStaffCode(params.staffCode), 40);
 
-  if (!name) throw new Error('স্টাফ বা অ্যাডমিনের নাম লিখুন।');
-  if (!/^\d{4,6}$/.test(pin)) {
-    throw new Error('পিন অবশ্যই ৪ থেকে ৬ সংখ্যার (ইংরেজি ডিজিট) হতে হবে।');
-  }
+  if (!name) throw new Error('স্টাফের নাম লিখুন।');
+  if (!staffCode) throw new Error('একটি ইউনিক Staff ID লিখুন।');
 
   try {
-    await ensureUniquePin(pin);
+    await ensureUniqueStaffCode(staffCode, fixedStaffId);
   } catch (error) {
-    if (error instanceof Error && error.message === 'DUPLICATE_PIN') {
-      throw new Error('এই পিনটি ইতিমধ্যে অন্য একজন ব্যবহার করছেন। ভিন্ন পিন দিন।');
+    if (error instanceof Error && error.message === 'DUPLICATE_STAFF_CODE') {
+      throw new Error('এই Staff ID ইতিমধ্যে অন্য একজন ব্যবহার করছেন। ভিন্ন একটি Staff ID দিন।');
     }
     throw error;
   }
 
-  const salt = generateSaltHex(16);
-  const pinHash = await hashPin(pin, salt);
-  const staffRef = doc(collection(db, 'staff'));
+  const staffRef = fixedStaffId
+    ? doc(db, 'staff', fixedStaffId)
+    : doc(collection(db, 'staff'));
 
   try {
     await setDoc(staffRef, {
       name,
+      staffCode,
       role: params.role,
-      pinHash,
-      pinSalt: salt,
-      isActive: true,
+      pinHash: '',
+      pinSalt: '',
+      isActive: params.isActive !== false,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
       createdBy: uid,
@@ -427,43 +471,31 @@ export async function createStaffProfile(params: {
 export async function updateStaffProfile(params: {
   staffId: string;
   name: string;
+  staffCode: string;
   role: StaffRole;
   isActive: boolean;
-  newPin?: string;
-  existingSalt: string;
-  existingHash: string;
 }): Promise<void> {
   requireUid();
   const name = clampString(params.name, 80);
+  const staffCode = clampString(normalizeStaffCode(params.staffCode), 40);
   if (!name) throw new Error('নাম খালি রাখা যাবে না।');
+  if (!staffCode) throw new Error('Staff ID খালি রাখা যাবে না।');
 
-  let pinSalt = params.existingSalt;
-  let pinHash = params.existingHash;
-
-  if (params.newPin && params.newPin.trim().length > 0) {
-    const cleanPin = params.newPin.trim();
-    if (!/^\d{4,6}$/.test(cleanPin)) {
-      throw new Error('নতুন পিন অবশ্যই ৪ থেকে ৬ সংখ্যার হতে হবে।');
+  try {
+    await ensureUniqueStaffCode(staffCode, params.staffId);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'DUPLICATE_STAFF_CODE') {
+      throw new Error('এই Staff ID ইতিমধ্যে অন্য একজন ব্যবহার করছেন। ভিন্ন Staff ID দিন।');
     }
-    try {
-      await ensureUniquePin(cleanPin, params.staffId);
-    } catch (error) {
-      if (error instanceof Error && error.message === 'DUPLICATE_PIN') {
-        throw new Error('এই পিনটি ইতিমধ্যে অন্য একজন ব্যবহার করছেন।');
-      }
-      throw error;
-    }
-    pinSalt = generateSaltHex(16);
-    pinHash = await hashPin(cleanPin, pinSalt);
+    throw error;
   }
 
   try {
     await updateDoc(doc(db, 'staff', params.staffId), {
       name,
+      staffCode,
       role: params.role,
       isActive: params.isActive,
-      pinSalt,
-      pinHash,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -479,8 +511,25 @@ export async function deleteStaffProfile(staffId: string): Promise<void> {
   }
 }
 
+export async function saveOwnerCredentialsToFirestore(
+  record: OwnerCredentialsRecord
+): Promise<void> {
+  const uid = requireUid();
+  try {
+    await setDoc(doc(db, 'ownerAuth', 'master'), {
+      username: clampString(record.username, 60).toLowerCase(),
+      passHash: record.passHash,
+      passSalt: record.passSalt,
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'ownerAuth/master');
+  }
+}
+
 // ---------------------------------------------------------------------------
-// Authorized Google Accounts (Multi-Phone Device Access)
+// Authorized Google Accounts
 // ---------------------------------------------------------------------------
 export async function saveAuthorizedEmail(params: {
   email: string;
@@ -540,21 +589,58 @@ export async function deleteAuthorizedEmail(email: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Store Settings
+// Store Settings (Extended for OMAR FOOD contacts, printer, scanner, session)
 // ---------------------------------------------------------------------------
 export async function saveStoreSettings(
   settings: Partial<Omit<StoreSettings, 'updatedAt' | 'updatedBy'>>,
   existsOnServer: boolean
 ): Promise<void> {
   const uid = requireUid();
+  const managerPhone = clampString(settings.managerPhone || DEFAULT_STORE_SETTINGS.managerPhone, 30);
+  const paymentNumber = clampString(settings.paymentNumber || DEFAULT_STORE_SETTINGS.paymentNumber, 30);
+  const combinedPhones = clampString(
+    settings.storePhones || [managerPhone, paymentNumber].filter(Boolean).join(', ') || DEFAULT_STORE_SETTINGS.storePhones,
+    120
+  );
+
   const payload = {
     storeName: clampString(settings.storeName || DEFAULT_STORE_SETTINGS.storeName, 80),
     storeAddress: clampString(settings.storeAddress || DEFAULT_STORE_SETTINGS.storeAddress, 160),
-    storePhones: clampString(settings.storePhones || DEFAULT_STORE_SETTINGS.storePhones, 120),
+    storePhones: combinedPhones,
+    managerName: clampString(settings.managerName || DEFAULT_STORE_SETTINGS.managerName, 80),
+    managerDesignation: clampString(
+      settings.managerDesignation || DEFAULT_STORE_SETTINGS.managerDesignation,
+      40
+    ),
+    managerPhone,
+    paymentNumber,
+    paymentLabel: clampString(settings.paymentLabel || DEFAULT_STORE_SETTINGS.paymentLabel, 40),
+    memoHeaderMotto: clampString(
+      settings.memoHeaderMotto || DEFAULT_STORE_SETTINGS.memoHeaderMotto,
+      260
+    ),
+    memoFooterMotto: clampString(
+      settings.memoFooterMotto || DEFAULT_STORE_SETTINGS.memoFooterMotto,
+      160
+    ),
+    paperSize: settings.paperSize === '58mm' ? '58mm' : '80mm',
+    scannerBeepEnabled:
+      typeof settings.scannerBeepEnabled === 'boolean'
+        ? settings.scannerBeepEnabled
+        : DEFAULT_STORE_SETTINGS.scannerBeepEnabled,
+    scannerVibrateEnabled:
+      typeof settings.scannerVibrateEnabled === 'boolean'
+        ? settings.scannerVibrateEnabled
+        : DEFAULT_STORE_SETTINGS.scannerVibrateEnabled,
+    sessionTimeoutMinutes:
+      typeof settings.sessionTimeoutMinutes === 'number' && settings.sessionTimeoutMinutes >= 0
+        ? Math.min(1440, Math.round(settings.sessionTimeoutMinutes))
+        : DEFAULT_STORE_SETTINGS.sessionTimeoutMinutes,
     hidePurchasePriceForStaff:
       typeof settings.hidePurchasePriceForStaff === 'boolean'
         ? settings.hidePurchasePriceForStaff
         : DEFAULT_STORE_SETTINGS.hidePurchasePriceForStaff,
+    driveFolderLink: clampString(settings.driveFolderLink || '', 500),
     updatedAt: serverTimestamp(),
     updatedBy: uid,
   };
@@ -568,6 +654,155 @@ export async function saveStoreSettings(
     }
   } catch (error) {
     handleFirestoreError(error, existsOnServer ? OperationType.UPDATE : OperationType.CREATE, 'storeSettings/config');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// VIP Customers & VIP Memos (Permanent, Offline-capable, Idempotent Sync)
+// ---------------------------------------------------------------------------
+export function buildVipCustomerId(phone: string): string {
+  const digits = normalizePhone(phone).replace(/[^0-9]/g, '');
+  return `vip_${digits}`;
+}
+
+export async function syncVipCustomerToFirestore(customer: VipCustomer): Promise<void> {
+  const uid = requireUid();
+  const cleanPhone = normalizePhone(customer.phone);
+  if (cleanPhone.length < 6) {
+    throw new Error('কাস্টমারের সঠিক ফোন নম্বর দিন।');
+  }
+  const customerId = customer.id || buildVipCustomerId(cleanPhone);
+  const customerRef = doc(db, 'vipCustomers', customerId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const custSnap = await tx.get(customerRef);
+      if (!custSnap.exists()) {
+        tx.set(customerRef, {
+          phone: cleanPhone,
+          name: clampString(customer.name, 100) || 'VIP কাস্টমার',
+          address: clampString(customer.address, 200),
+          totalMemos: Math.max(0, Number(customer.totalMemos) || 0),
+          lastMemoAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          createdBy: uid,
+        });
+      } else {
+        const prev = custSnap.data() as VipCustomer;
+        tx.update(customerRef, {
+          phone: cleanPhone,
+          name: clampString(customer.name, 100) || prev.name,
+          address: clampString(customer.address, 200) || prev.address,
+          totalMemos: Math.max(prev.totalMemos || 0, customer.totalMemos || 0),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `vipCustomers/${customerId}`);
+  }
+}
+
+export async function syncVipMemoToFirestore(memo: VipMemo): Promise<void> {
+  const uid = requireUid();
+  const cleanPhone = normalizePhone(memo.customerPhone);
+  if (cleanPhone.length < 6) {
+    throw new Error('কাস্টমারের সঠিক ফোন নম্বর দিন।');
+  }
+  const customerId = memo.customerId || buildVipCustomerId(cleanPhone);
+  const customerRef = doc(db, 'vipCustomers', customerId);
+  const memoRef = doc(db, 'vipMemos', memo.id);
+
+  const sanitizedItems: VipMemoItem[] = memo.items.slice(0, 100).map((it) => ({
+    productId: clampString(it.productId || 'custom', 128) || 'custom',
+    name: clampString(it.name, 160) || 'পণ্য',
+    quantity: Math.max(0.01, Number(it.quantity) || 1),
+    unit: clampString(it.unit || 'পিস', 30) || 'পিস',
+    unitPrice: Math.max(0, Number(it.unitPrice) || 0),
+    totalPrice: Math.max(0, Number(it.totalPrice) || 0),
+    isCustom: Boolean(it.isCustom),
+  }));
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const custSnap = await tx.get(customerRef);
+      const memoSnap = await tx.get(memoRef);
+
+      if (!custSnap.exists()) {
+        tx.set(customerRef, {
+          phone: cleanPhone,
+          name: clampString(memo.customerName, 100) || 'VIP কাস্টমার',
+          address: clampString(memo.customerAddress, 200),
+          totalMemos: 1,
+          lastMemoAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          createdBy: uid,
+        });
+      } else {
+        const prev = custSnap.data() as VipCustomer;
+        tx.update(customerRef, {
+          phone: cleanPhone,
+          name: clampString(memo.customerName, 100) || prev.name,
+          address: clampString(memo.customerAddress, 200) || prev.address,
+          totalMemos: memoSnap.exists() ? prev.totalMemos : (prev.totalMemos || 0) + 1,
+          lastMemoAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (!memoSnap.exists()) {
+        tx.set(memoRef, {
+          memoNumber: clampString(memo.memoNumber, 40),
+          customerId,
+          customerPhone: cleanPhone,
+          customerName: clampString(memo.customerName, 100) || 'VIP কাস্টমার',
+          customerAddress: clampString(memo.customerAddress, 200),
+          memoDateIso: clampString(memo.memoDateIso, 40),
+          items: sanitizedItems,
+          subtotal: Math.max(0, Number(memo.subtotal) || 0),
+          discount: Math.max(0, Number(memo.discount) || 0),
+          deliveryCharge: Math.max(0, Number(memo.deliveryCharge) || 0),
+          grandTotal: Math.max(0, Number(memo.grandTotal) || 0),
+          staffId: clampString(memo.staffId || 'store-admin', 128),
+          staffName: clampString(memo.staffName || 'OMAR FOOD', 80),
+          driveFileId: clampString(memo.driveFileId || '', 200),
+          driveFolderId: clampString(memo.driveFolderId || '', 200),
+          driveBackedUpAt: clampString(memo.driveBackedUpAt || '', 40),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          createdBy: uid,
+        });
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `vipMemos/${memo.id}`);
+  }
+}
+
+export async function updateVipMemoDriveMetadata(
+  memoId: string,
+  driveInfo: { driveFileId: string; driveFolderId: string; driveBackedUpAt: string }
+): Promise<void> {
+  requireUid();
+  try {
+    await updateDoc(doc(db, 'vipMemos', memoId), {
+      driveFileId: clampString(driveInfo.driveFileId, 200),
+      driveFolderId: clampString(driveInfo.driveFolderId, 200),
+      driveBackedUpAt: clampString(driveInfo.driveBackedUpAt, 40),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `vipMemos/${memoId}`);
+  }
+}
+
+export async function deleteVipMemo(memoId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'vipMemos', memoId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `vipMemos/${memoId}`);
   }
 }
 

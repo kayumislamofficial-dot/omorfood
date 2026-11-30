@@ -1,4 +1,4 @@
-name: Build AMOR FOOD Android APK
+name: Build OMAR FOOD Android APK
 
 on:
   push:
@@ -78,10 +78,10 @@ jobs:
       - name: Verify APK output exists
         run: ls -lh android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Upload AMOR-FOOD-APK artifact
+      - name: Upload OMAR-FOOD-APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AMOR-FOOD-APK
+          name: OMAR-FOOD-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
