@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   Bluetooth,
   BluetoothConnected,
@@ -47,6 +48,7 @@ interface PrintInvoiceModalProps {
   staffName: string;
   autoPrintOnSave?: boolean;
   onToggleAutoPrint?: (enabled: boolean) => void;
+  onPrinted?: (printedAtIso: string) => void;
   onClose: () => void;
 }
 
@@ -61,6 +63,7 @@ export function PrintInvoiceModal({
   staffName,
   autoPrintOnSave = false,
   onToggleAutoPrint,
+  onPrinted,
   onClose,
 }: PrintInvoiceModalProps) {
   const cfg = resolveStoreSettings(settings);
@@ -80,6 +83,10 @@ export function PrintInvoiceModal({
   const [isBtBusy, setIsBtBusy] = useState(false);
   const [nativeDevices, setNativeDevices] = useState<PrinterDeviceInfo[]>([]);
 
+  const [livePrintedAtIso, setLivePrintedAtIso] = useState<string>(
+    () => vipMemo?.lastPrintedAt || new Date().toISOString()
+  );
+
   const thermalCaptureRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -91,8 +98,9 @@ export function PrintInvoiceModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    setLivePrintedAtIso(vipMemo?.lastPrintedAt || new Date().toISOString());
     void refreshSavedPrinterStatus().then(setBtStatus);
-  }, [isOpen]);
+  }, [isOpen, vipMemo?.id, vipMemo?.lastPrintedAt]);
 
   const now = useMemo(() => new Date(), [isOpen]);
   const generatedSlipNo = useMemo(() => {
@@ -107,6 +115,7 @@ export function PrintInvoiceModal({
       return {
         memoNumber: vipMemo.memoNumber,
         dateIso: vipMemo.memoDateIso,
+        printedAtIso: livePrintedAtIso,
         customerName: vipMemo.customerName,
         customerAddress: vipMemo.customerAddress,
         customerPhone: vipMemo.customerPhone,
@@ -142,6 +151,7 @@ export function PrintInvoiceModal({
     return {
       memoNumber: generatedSlipNo,
       dateIso: now.toISOString(),
+      printedAtIso: livePrintedAtIso,
       customerName: tempBuyerName.trim() || customerInfo?.name || '',
       customerAddress: tempBuyerAddress.trim() || customerInfo?.address || '',
       customerPhone: tempBuyerPhone.trim() || customerInfo?.phone || '',
@@ -159,6 +169,7 @@ export function PrintInvoiceModal({
     deliveryCharge,
     generatedSlipNo,
     now,
+    livePrintedAtIso,
     tempBuyerName,
     tempBuyerAddress,
     tempBuyerPhone,
@@ -168,16 +179,30 @@ export function PrintInvoiceModal({
 
   if (!isOpen) return null;
 
+  const stampLivePrintTime = (): MemoRenderData => {
+    const nowIso = new Date().toISOString();
+    flushSync(() => {
+      setLivePrintedAtIso(nowIso);
+    });
+    onPrinted?.(nowIso);
+    return {
+      ...memoData,
+      printedAtIso: nowIso,
+    };
+  };
+
   const handleSystemPrint = () => {
+    stampLivePrintTime();
     window.print();
   };
 
   const handleDownloadPdf = () => {
-    const blob = buildMemoPdfBlob(memoData, settings);
+    const stampedData = stampLivePrintTime();
+    const blob = buildMemoPdfBlob(stampedData, settings);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `OMAR_FOOD_Memo_${memoData.memoNumber}.pdf`;
+    a.download = `OMAR_FOOD_Memo_${stampedData.memoNumber}.pdf`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -279,6 +304,7 @@ export function PrintInvoiceModal({
     if (!btStatus.connected) {
       // If browser without any connected Bluetooth printer, open Bluetooth setup or allow system print
       if (!isAndroidNative() && !isWebBluetoothSupported()) {
+        stampLivePrintTime();
         setLayoutMode('thermal');
         setTimeout(() => window.print(), 80);
         return;
@@ -293,10 +319,11 @@ export function PrintInvoiceModal({
 
     setIsThermalPrinting(true);
     try {
+      const stampedData = stampLivePrintTime();
       const result = await printCapturedThermalMemo(
         thermalCaptureRef.current,
         paperWidth,
-        memoData,
+        stampedData,
         settings
       );
       setPrinterStatus({
@@ -317,10 +344,10 @@ export function PrintInvoiceModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-4xl w-full max-h-[94vh] flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-slate-900/55 modal-backdrop-fast flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white sm:rounded-2xl rounded-t-3xl border border-slate-200 shadow-2xl max-w-4xl w-full max-h-[94vh] flex flex-col overflow-hidden modal-sheet-fast">
         {/* Top Controls (Hidden on Print) */}
-        <div className="no-print px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 bg-slate-50">
+        <div className="no-print px-3.5 sm:px-5 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 bg-slate-50">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-base sm:text-lg font-bold text-slate-900">
@@ -363,7 +390,7 @@ export function PrintInvoiceModal({
                   void handleLoadNativePairedOrScan(false);
                 }
               }}
-              className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+              className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform ${
                 btStatus.connected
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                   : 'border-blue-300 bg-white text-blue-800 hover:bg-blue-50'
@@ -374,33 +401,33 @@ export function PrintInvoiceModal({
               ) : (
                 <Bluetooth className="w-3.5 h-3.5 text-blue-700" />
               )}
-              Bluetooth Printer Setup
+              Bluetooth Setup
             </button>
 
             <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl">
               <button
                 type="button"
                 onClick={() => setLayoutMode('a4')}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
                   layoutMode === 'a4'
                     ? 'bg-white text-blue-700 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <FileText className="w-3.5 h-3.5" />
-                মেমো (A4)
+                মেমো
               </button>
               <button
                 type="button"
                 onClick={() => setLayoutMode('thermal')}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
                   layoutMode === 'thermal'
                     ? 'bg-white text-blue-700 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Receipt className="w-3.5 h-3.5" />
-                থার্মাল ({paperWidth})
+                {paperWidth}
               </button>
             </div>
 
@@ -408,17 +435,17 @@ export function PrintInvoiceModal({
               value={paperWidth}
               onChange={(e) => setPaperWidth(e.target.value as ThermalPaperSize)}
               aria-label="থার্মাল পেপার সাইজ"
-              className="min-h-[36px] px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold"
+              className="min-h-[42px] px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold"
             >
-              <option value="80mm">80mm POS</option>
-              <option value="58mm">58mm POS</option>
+              <option value="80mm">80mm</option>
+              <option value="58mm">58mm</option>
             </select>
 
             <button
               type="button"
               onClick={handleDownloadPdf}
               disabled={memoData.items.length === 0}
-              className="min-h-[38px] px-3 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[42px] px-3 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform"
             >
               <Download className="w-3.5 h-3.5" />
               PDF
@@ -428,7 +455,7 @@ export function PrintInvoiceModal({
               type="button"
               onClick={() => void handleThermalPrint()}
               disabled={memoData.items.length === 0 || isThermalPrinting}
-              className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform"
             >
               <Smartphone className="w-3.5 h-3.5" />
               {isThermalPrinting ? 'প্রিন্ট হচ্ছে...' : 'POS প্রিন্ট'}
@@ -438,7 +465,7 @@ export function PrintInvoiceModal({
               type="button"
               onClick={handleSystemPrint}
               disabled={memoData.items.length === 0}
-              className="min-h-[38px] px-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[42px] px-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform"
             >
               <Printer className="w-3.5 h-3.5" />
               প্রিন্ট
@@ -447,7 +474,7 @@ export function PrintInvoiceModal({
             <button
               type="button"
               onClick={onClose}
-              className="min-w-[38px] min-h-[38px] rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 flex items-center justify-center cursor-pointer"
+              className="min-w-[42px] min-h-[42px] rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 flex items-center justify-center cursor-pointer ml-auto sm:ml-0"
               aria-label="বন্ধ করুন"
             >
               <X className="w-5 h-5" />

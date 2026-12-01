@@ -770,6 +770,7 @@ export async function syncVipMemoToFirestore(memo: VipMemo): Promise<void> {
           driveFileId: clampString(memo.driveFileId || '', 200),
           driveFolderId: clampString(memo.driveFolderId || '', 200),
           driveBackedUpAt: clampString(memo.driveBackedUpAt || '', 40),
+          lastPrintedAt: clampString(memo.lastPrintedAt || '', 40),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
           createdBy: uid,
@@ -791,6 +792,21 @@ export async function updateVipMemoDriveMetadata(
       driveFileId: clampString(driveInfo.driveFileId, 200),
       driveFolderId: clampString(driveInfo.driveFolderId, 200),
       driveBackedUpAt: clampString(driveInfo.driveBackedUpAt, 40),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `vipMemos/${memoId}`);
+  }
+}
+
+export async function updateVipMemoPrintedAt(
+  memoId: string,
+  printedAtIso: string
+): Promise<void> {
+  requireUid();
+  try {
+    await updateDoc(doc(db, 'vipMemos', memoId), {
+      lastPrintedAt: clampString(printedAtIso, 40),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

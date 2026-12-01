@@ -66,7 +66,6 @@ import {
   applyPendingProducts,
   applyPendingStaff,
   clearLocalStaffSession,
-  clearOfflineAuthSnapshot,
   loadLocalStaffSession,
   loadOfflineSnapshot,
   removePendingOfflineBarcode,
@@ -137,7 +136,6 @@ function StoreApplication() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [priceHistory, setPriceHistory] = useState<PriceHistoryEntry[]>([]);
-  const [authorizedEmails, setAuthorizedEmails] = useState<AuthorizedEmail[]>([]);
   const [storeSettings, setStoreSettings] = useState<StoreSettings | null>(null);
   const [settingsExists, setSettingsExists] = useState(false);
   const [vipCustomers, setVipCustomers] = useState<VipCustomer[]>([]);
@@ -689,25 +687,11 @@ function StoreApplication() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOnline, isAuthorizedDevice, pendingStaffMutations]);
 
-  // Admin-level Firestore listeners (authorizedEmails + custom master ownerAuth)
+  // Admin-level Firestore listener (custom master ownerAuth)
   useEffect(() => {
     if (!isDeviceAdmin) {
-      setAuthorizedEmails([]);
       return;
     }
-
-    const unsubEmails = onSnapshot(
-      collection(db, 'authorizedEmails'),
-      (snap) => {
-        setAuthorizedEmails(
-          snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<AuthorizedEmail, 'id'>),
-          }))
-        );
-      },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'authorizedEmails')
-    );
 
     const unsubOwnerAuth = onSnapshot(
       doc(db, 'ownerAuth', 'master'),
@@ -727,7 +711,6 @@ function StoreApplication() {
     );
 
     return () => {
-      unsubEmails();
       unsubOwnerAuth();
     };
   }, [isDeviceAdmin]);
@@ -803,23 +786,12 @@ function StoreApplication() {
   if (!actor) {
     return (
       <LoginScreen
-        firebaseUser={firebaseUser}
         isAuthorizedDevice={isAuthorizedDevice || hasOfflineDeviceCache}
         isOnline={isOnline}
         staffList={staffList}
         staffLoading={staffLoading}
         customOwnerAuth={customOwnerAuth}
         lockNotice={lockNotice}
-        onClearOfflineDevice={() => {
-          setCachedAuth(null);
-          setStaffList([]);
-          setCategories([]);
-          setProducts([]);
-          setPriceHistory([]);
-          clearLocalStaffSession();
-          setStaffSession(null);
-          void clearOfflineAuthSnapshot();
-        }}
         onStaffLogin={(staff) => {
           setIsOwnerSession(false);
           setLockNotice('');
@@ -1026,7 +998,7 @@ function StoreApplication() {
       </aside>
 
       {/* Mobile Top Bar */}
-      <header className="lg:hidden sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between gap-3">
+      <header className="lg:hidden sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-3.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <OmorFoodMark className="w-8 h-8 shrink-0" />
           <div className="min-w-0">
@@ -1222,7 +1194,6 @@ function StoreApplication() {
           {activeView === 'staff' && perms.canManageStaff && (
             <StaffManager
               staffList={staffList}
-              authorizedEmails={authorizedEmails}
               currentStaffId={actor.staffId}
               isAuthorizedDevice={isAuthorizedDevice}
               isOnline={isOnline}
@@ -1257,7 +1228,7 @@ function StoreApplication() {
 
       {/* Mobile Bottom Tab Bar */}
       <nav
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 grid h-[60px]"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white border-t border-slate-200 grid h-[60px]"
         style={{ gridTemplateColumns: `repeat(${mobileTabs.length}, minmax(0, 1fr))` }}
       >
         {mobileTabs.map((tab) => {

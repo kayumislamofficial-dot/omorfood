@@ -62,8 +62,8 @@ export function ProductSelectModal({
 
   return (
     <>
-      <div className="fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-        <div className="bg-white w-full sm:max-w-2xl sm:rounded-2xl rounded-t-3xl border border-slate-200 shadow-2xl max-h-[88vh] flex flex-col overflow-hidden">
+      <div className="fixed inset-0 z-40 bg-slate-900/55 modal-backdrop-fast flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="bg-white w-full sm:max-w-2xl sm:rounded-2xl rounded-t-3xl border border-slate-200 shadow-2xl max-h-[88vh] flex flex-col overflow-hidden modal-sheet-fast">
           <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4 bg-blue-50/50">
             <div>
               <h3 className="text-lg font-bold text-slate-900">পণ্য নির্বাচন করুন</h3>

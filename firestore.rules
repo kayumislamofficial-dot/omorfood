@@ -273,6 +273,7 @@ service cloud.firestore {
           'memoNumber', 'customerId', 'customerPhone', 'customerName', 'customerAddress',
           'memoDateIso', 'items', 'subtotal', 'discount', 'deliveryCharge', 'grandTotal',
           'staffId', 'staffName', 'driveFileId', 'driveFolderId', 'driveBackedUpAt',
+          'lastPrintedAt',
           'createdAt', 'updatedAt', 'createdBy'
         ])
         && data.memoNumber is string && data.memoNumber.size() >= 1 && data.memoNumber.size() <= 40
@@ -292,6 +293,7 @@ service cloud.firestore {
         && data.driveFileId is string && data.driveFileId.size() <= 200
         && data.driveFolderId is string && data.driveFolderId.size() <= 200
         && data.driveBackedUpAt is string && data.driveBackedUpAt.size() <= 40
+        && (!('lastPrintedAt' in data) || (data.lastPrintedAt is string && data.lastPrintedAt.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.createdBy is string && isValidId(data.createdBy);
@@ -484,7 +486,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['driveFileId', 'driveFolderId', 'driveBackedUpAt', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['driveFileId', 'driveFolderId', 'driveBackedUpAt', 'lastPrintedAt', 'updatedAt']);
       allow delete: if isManagerOrHigher() && isValidId(memoId);
     }
   }

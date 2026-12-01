@@ -574,6 +574,7 @@
         "driveFileId": { "type": "string", "minLength": 0, "maxLength": 200 },
         "driveFolderId": { "type": "string", "minLength": 0, "maxLength": 200 },
         "driveBackedUpAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "lastPrintedAt": { "type": "string", "minLength": 0, "maxLength": 40, "description": "Live timestamp when memo was printed." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }

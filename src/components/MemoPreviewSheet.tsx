@@ -1,6 +1,6 @@
 import { forwardRef } from 'react';
 import {
-  formatMemoDateOnlyBn,
+  formatMemoDateTimeBn,
   formatNumberBn,
   numberToBengaliWords,
   toBnDigits,
@@ -134,7 +134,7 @@ export const MemoPreviewSheet = forwardRef<HTMLDivElement, MemoPreviewSheetProps
             <>
               <div
                 style={{ borderColor: inkPrimary }}
-                className="col-span-7 border-r-2"
+                className="col-span-6 border-r-2"
               >
                 <div
                   style={{ borderColor: inkPrimary }}
@@ -156,23 +156,23 @@ export const MemoPreviewSheet = forwardRef<HTMLDivElement, MemoPreviewSheetProps
                   </span>
                 </div>
               </div>
-              <div className="col-span-5">
+              <div className="col-span-6">
                 <div
                   style={{ borderColor: inkPrimary }}
                   className="px-2.5 py-1.5 flex gap-1.5 border-b"
                 >
                   <span style={{ color: inkPrimary }} className="font-bold shrink-0">
-                    তারিখঃ
+                    সময়ঃ
                   </span>
-                  <span style={{ color: inkBody }} className="font-mono-num">
-                    {formatMemoDateOnlyBn(memoData.dateIso)}
+                  <span style={{ color: inkBody }} className="font-mono-num font-semibold">
+                    {formatMemoDateTimeBn(memoData.printedAtIso || memoData.dateIso)}
                   </span>
                 </div>
                 <div className="px-2.5 py-1.5 flex gap-1.5">
                   <span style={{ color: inkPrimary }} className="font-bold shrink-0">
                     ফোনঃ
                   </span>
-                  <span style={{ color: inkBody }} className="font-mono-num">
+                  <span style={{ color: inkBody }} className="font-mono-num font-semibold">
                     {memoData.customerPhone || '—'}
                   </span>
                 </div>
@@ -182,12 +182,14 @@ export const MemoPreviewSheet = forwardRef<HTMLDivElement, MemoPreviewSheetProps
             <div>
               <div
                 style={{ borderColor: inkPrimary }}
-                className="px-2 py-1 flex justify-between gap-2 border-b font-semibold"
+                className="px-2 py-1 flex flex-col gap-0.5 border-b font-semibold"
               >
-                <span style={{ color: inkPrimary }} className="font-bold">
+                <div style={{ color: inkPrimary }} className="font-bold">
                   মেমো: {toBnDigits(memoData.memoNumber)}
-                </span>
-                <span className="font-mono-num">{formatMemoDateOnlyBn(memoData.dateIso)}</span>
+                </div>
+                <div className="font-mono-num text-[11px]">
+                  সময়: {formatMemoDateTimeBn(memoData.printedAtIso || memoData.dateIso)}
+                </div>
               </div>
               <div
                 style={{ borderColor: inkPrimary }}
@@ -383,29 +385,14 @@ export const MemoPreviewSheet = forwardRef<HTMLDivElement, MemoPreviewSheetProps
           </div>
         </div>
 
-        {/* Bottom Signatures + Footer Motto matching paper memo */}
+        {/* Prominent Centered Footer Motto (Signatures removed as requested) */}
         <div
-          style={{ color: inkPrimary }}
-          className="mt-7 pt-2 flex items-end justify-between gap-2 text-xs font-bold"
+          style={{ color: inkPrimary, borderColor: inkPrimary }}
+          className={`mt-5 pt-3 border-t-2 text-center font-extrabold leading-snug ${
+            isThermal ? 'text-[14px]' : 'text-base sm:text-lg'
+          }`}
         >
-          <div
-            style={{ borderColor: inkPrimary }}
-            className="border-t pt-1 px-1.5 text-center shrink-0"
-          >
-            ক্রেতার স্বাক্ষর
-          </div>
-          <div
-            style={{ borderColor: inkPrimary }}
-            className="text-[10px] font-semibold text-center px-2 py-0.5 rounded-full border leading-tight"
-          >
-            {cfg.memoFooterMotto}
-          </div>
-          <div
-            style={{ borderColor: inkPrimary }}
-            className="border-t pt-1 px-1.5 text-center shrink-0"
-          >
-            বিক্রেতার স্বাক্ষর
-          </div>
+          {cfg.memoFooterMotto}
         </div>
       </div>
     );

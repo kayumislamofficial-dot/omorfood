@@ -36,7 +36,7 @@ import {
 } from '../lib/bluetoothPrinter';
 import {
   formatBDT,
-  formatMemoDateOnlyBn,
+  formatMemoDateTimeBn,
   normalizeBarcode,
   normalizePhone,
   toBnDigits,
@@ -76,6 +76,7 @@ import {
   syncVipCustomerToFirestore,
   syncVipMemoToFirestore,
   updateVipMemoDriveMetadata,
+  updateVipMemoPrintedAt,
 } from '../services/storeService';
 import {
   PRODUCT_UNITS,
@@ -528,6 +529,14 @@ export function VipMemosView({
     // Auto-Print on Save (no manual popup) when toggled ON and a Bluetooth/Wi-Fi printer is connected
     const currentPrinter = getCachedPrinterStatus();
     if (autoPrintOnSave && currentPrinter.connected) {
+      const printNowIso = new Date().toISOString();
+      memoObj = { ...memoObj, lastPrintedAt: printNowIso };
+      await saveVipMemoOffline(memoObj);
+      onLocalMemoUpdated(memoObj);
+      if (isOnline && !memoObj.pendingSync) {
+        void updateVipMemoPrintedAt(memoObj.id, printNowIso).catch(() => {});
+      }
+
       setAutoPrintMemo(memoObj);
       await new Promise<void>((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
@@ -536,6 +545,7 @@ export function VipMemosView({
         const memoRenderData: MemoRenderData = {
           memoNumber: memoObj.memoNumber,
           dateIso: memoObj.memoDateIso,
+          printedAtIso: printNowIso,
           customerName: memoObj.customerName,
           customerAddress: memoObj.customerAddress,
           customerPhone: memoObj.customerPhone,
@@ -1090,11 +1100,24 @@ export function VipMemosView({
     }
   };
 
+  const handleMemoPrinted = async (memo: VipMemo, printedAtIso: string) => {
+    const updated: VipMemo = { ...memo, lastPrintedAt: printedAtIso };
+    await saveVipMemoOffline(updated);
+    onLocalMemoUpdated(updated);
+    setPreviewMemo((curr) => (curr && curr.id === updated.id ? updated : curr));
+    if (isOnline && !memo.pendingSync) {
+      await updateVipMemoPrintedAt(memo.id, printedAtIso).catch(() => {});
+    }
+  };
+
   const handleDownloadMemoPdf = (memo: VipMemo) => {
+    const nowIso = new Date().toISOString();
+    void handleMemoPrinted(memo, nowIso);
     const blob = buildMemoPdfBlob(
       {
         memoNumber: memo.memoNumber,
         dateIso: memo.memoDateIso,
+        printedAtIso: nowIso,
         customerName: memo.customerName,
         customerAddress: memo.customerAddress,
         customerPhone: memo.customerPhone,
@@ -1261,9 +1284,9 @@ export function VipMemosView({
                 type="button"
                 onClick={() => void handleSaveAndVerifyFolderLink(true)}
                 disabled={isSavingFolderLink || !isOnline}
-                className="min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-xs font-semibold shrink-0 cursor-pointer"
+                className="min-h-[44px] px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-xs font-semibold shrink-0 cursor-pointer"
               >
-                Google অ্যাকাউন্ট বদলান
+                Drive অ্যাকাউন্ট পরিবর্তন
               </button>
             </div>
           </div>
@@ -1850,8 +1873,8 @@ export function VipMemosView({
                           </span>
                         </div>
                         <div className="text-xs text-slate-500 mt-0.5 font-mono-num">
-                          মেমো: {toBnDigits(memo.memoNumber)} · তারিখ:{' '}
-                          {formatMemoDateOnlyBn(memo.memoDateIso)} · পণ্য:{' '}
+                          মেমো: {toBnDigits(memo.memoNumber)} · সময়:{' '}
+                          {formatMemoDateTimeBn(memo.lastPrintedAt || memo.memoDateIso)} · পণ্য:{' '}
                           {toBnDigits(memo.items.length)}টি
                         </div>
                       </div>
@@ -1959,6 +1982,11 @@ export function VipMemosView({
         staffName={actor.name}
         autoPrintOnSave={autoPrintOnSave}
         onToggleAutoPrint={onToggleAutoPrint}
+        onPrinted={(printedAtIso) => {
+          if (previewMemo) {
+            void handleMemoPrinted(previewMemo, printedAtIso);
+          }
+        }}
         onClose={() => setPreviewMemo(null)}
       />
 
@@ -1973,6 +2001,7 @@ export function VipMemosView({
             memoData={{
               memoNumber: autoPrintMemo.memoNumber,
               dateIso: autoPrintMemo.memoDateIso,
+              printedAtIso: autoPrintMemo.lastPrintedAt || autoPrintMemo.memoDateIso,
               customerName: autoPrintMemo.customerName,
               customerAddress: autoPrintMemo.customerAddress,
               customerPhone: autoPrintMemo.customerPhone,
@@ -1993,8 +2022,8 @@ export function VipMemosView({
 
       {/* Explicit User Confirmation Modal before updating existing Google Drive VIP Database */}
       {pendingDriveSyncAction && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-6 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/55 modal-backdrop-fast flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white sm:rounded-2xl rounded-t-3xl border border-slate-200 shadow-2xl max-w-md w-full p-5 sm:p-6 space-y-4 modal-sheet-fast">
             <h3 className="text-lg font-bold text-slate-900">{pendingDriveSyncAction.title}</h3>
             <p className="text-sm text-slate-600 leading-relaxed">
               {pendingDriveSyncAction.description}
@@ -2003,7 +2032,7 @@ export function VipMemosView({
               <button
                 type="button"
                 onClick={() => setPendingDriveSyncAction(null)}
-                className="min-h-[42px] px-4 rounded-xl border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50 cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50 cursor-pointer active:scale-[0.98] transition-transform"
               >
                 বাতিল
               </button>
@@ -2014,7 +2043,7 @@ export function VipMemosView({
                   setPendingDriveSyncAction(null);
                   void action();
                 }}
-                className="min-h-[42px] px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold cursor-pointer"
+                className="min-h-[44px] px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold cursor-pointer active:scale-[0.98] transition-transform"
               >
                 হ্যাঁ, আপডেট ও সিঙ্ক করুন
               </button>
@@ -2025,8 +2054,8 @@ export function VipMemosView({
 
       {/* Confirm Remove Memo from App List (preserving Google Drive backup) */}
       {confirmDeleteMemo && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-6 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/55 modal-backdrop-fast flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white sm:rounded-2xl rounded-t-3xl border border-slate-200 shadow-2xl max-w-md w-full p-5 sm:p-6 space-y-4 modal-sheet-fast">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
                 <AlertCircle className="w-5 h-5" />
@@ -2058,7 +2087,7 @@ export function VipMemosView({
                 type="button"
                 disabled={isDeletingMemo}
                 onClick={() => setConfirmDeleteMemo(null)}
-                className="min-h-[40px] px-4 rounded-xl border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer active:scale-[0.98] transition-transform"
               >
                 বাতিল
               </button>
@@ -2067,7 +2096,7 @@ export function VipMemosView({
                   type="button"
                   disabled={isDeletingMemo}
                   onClick={() => void handleConfirmDeleteMemo(true)}
-                  className="min-h-[40px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform"
                 >
                   <CloudUpload className="w-3.5 h-3.5" />
                   {isDeletingMemo ? 'প্রসেসিং...' : 'আগে Drive-এ সেভ করে মুছুন'}
@@ -2077,7 +2106,7 @@ export function VipMemosView({
                 type="button"
                 disabled={isDeletingMemo}
                 onClick={() => void handleConfirmDeleteMemo(false)}
-                className="min-h-[40px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer active:scale-[0.98] transition-transform"
               >
                 {isDeletingMemo ? 'মুছে ফেলা হচ্ছে...' : 'হ্যাঁ, তালিকা থেকে মুছুন'}
               </button>
@@ -2088,8 +2117,8 @@ export function VipMemosView({
 
       {/* Google Drive Recovery & Direct Thermal/Browser Print Modal (No PDF Download Needed) */}
       {isRecoveryOpen && (
-        <div className="fixed inset-0 z-40 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-40 bg-slate-900/55 modal-backdrop-fast flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white sm:rounded-2xl rounded-t-3xl border border-slate-200 shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden modal-sheet-fast">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-indigo-50/60">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-indigo-700 text-white flex items-center justify-center shrink-0">
@@ -2274,8 +2303,8 @@ export function VipMemosView({
                                     </div>
                                     <div className="text-xs text-slate-500 mt-0.5 font-mono-num">
                                       {memo
-                                        ? `মেমো: ${toBnDigits(memo.memoNumber)} · তারিখ: ${formatMemoDateOnlyBn(
-                                            memo.memoDateIso
+                                        ? `মেমো: ${toBnDigits(memo.memoNumber)} · সময়: ${formatMemoDateTimeBn(
+                                            memo.lastPrintedAt || memo.memoDateIso
                                           )} · পণ্য: ${toBnDigits(memo.items.length)}টি`
                                         : `ফাইল: ${entry.fileName}`}
                                     </div>

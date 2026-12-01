@@ -180,8 +180,8 @@ export function BarcodeScannerModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-slate-900/55 modal-backdrop-fast flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white sm:rounded-2xl rounded-t-3xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden modal-sheet-fast">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 bg-blue-50/60">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-blue-700 text-white flex items-center justify-center">

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Camera, PackagePlus, Save, X } from 'lucide-react';
-import { formatBDT, normalizeBarcode } from '../lib/format';
+import { normalizeBarcode } from '../lib/format';
 import { type OfflineProductInput } from '../lib/offlineDb';
 import {
   createProduct,
@@ -110,7 +110,6 @@ export function ProductFormModal({
 
   const parsedPurchase = Number(purchasePrice) || 0;
   const parsedSelling = Number(sellingPrice) || 0;
-  const profit = parsedSelling - parsedPurchase;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -193,8 +192,8 @@ export function ProductFormModal({
 
   return (
     <>
-      <div className="fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-        <div className="bg-white w-full sm:max-w-2xl sm:rounded-2xl rounded-t-3xl border border-slate-200 shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
+      <div className="fixed inset-0 z-40 bg-slate-900/55 modal-backdrop-fast flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="bg-white w-full sm:max-w-2xl sm:rounded-2xl rounded-t-3xl border border-slate-200 shadow-2xl max-h-[92vh] flex flex-col overflow-hidden modal-sheet-fast">
           <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-blue-50/60">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-blue-700 text-white flex items-center justify-center">
@@ -326,16 +325,16 @@ export function ProductFormModal({
               )}
             </div>
 
-            {/* Purchase & Selling Price */}
+            {/* Wholesale & Selling Price (Side-by-Side, No Profit Display) */}
             <div
-              className={`grid grid-cols-1 ${
-                showProfitFields ? 'sm:grid-cols-3' : 'sm:grid-cols-1'
-              } gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200`}
+              className={`grid ${
+                showProfitFields ? 'grid-cols-2' : 'grid-cols-1'
+              } gap-3 sm:gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200`}
             >
               {showProfitFields && (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    কেনা দাম (৳) <span className="text-red-500">*</span>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    পাইকারি মূল্য (৳) <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="number"
@@ -344,14 +343,14 @@ export function ProductFormModal({
                     value={purchasePrice}
                     onChange={(e) => setPurchasePrice(e.target.value)}
                     placeholder="০"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-bold font-mono-num text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                     required
                   />
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-bold text-blue-800 mb-1">
                   বিক্রির দাম (৳) <span className="text-red-500">*</span>
                 </label>
                 <input
@@ -361,23 +360,10 @@ export function ProductFormModal({
                   value={sellingPrice}
                   onChange={(e) => setSellingPrice(e.target.value)}
                   placeholder="০"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-bold font-mono-num text-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
                   required
                 />
               </div>
-
-              {showProfitFields && (
-                <div className="flex flex-col justify-center">
-                  <span className="text-xs text-slate-500">প্রতি {unit} আনুমানিক লাভ</span>
-                  <span
-                    className={`text-lg font-bold font-mono-num mt-0.5 ${
-                      profit >= 0 ? 'text-emerald-700' : 'text-red-600'
-                    }`}
-                  >
-                    {formatBDT(profit)}
-                  </span>
-                </div>
-              )}
             </div>
 
             {/* Optional Stock Section */}

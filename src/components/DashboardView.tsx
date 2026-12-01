@@ -148,11 +148,11 @@ export function DashboardView({
         </div>
       )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <button
           type="button"
           onClick={() => onNavigate('products')}
-          className="bg-white rounded-2xl border border-slate-200 p-5 text-left hover:border-blue-300 transition-colors cursor-pointer"
+          className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 text-left hover:border-blue-300 transition-colors cursor-pointer active:scale-[0.98]"
         >
           <div className="flex items-center justify-between text-slate-500 text-xs font-semibold">
             <span>মোট পণ্য</span>
@@ -248,7 +248,7 @@ export function DashboardView({
                     <div className="text-xs text-slate-500">{p.categoryName}</div>
                   </div>
                   <div className="text-right shrink-0">
-                    <div className="text-sm font-bold text-amber-700 font-mono-num">
+                    <div className="text-sm font-bold text-amber-700 whitespace-nowrap">
                       {formatNumberBn(p.stockQty)} {p.unit}
                     </div>
                     <div className="text-[11px] text-slate-400">
@@ -298,8 +298,8 @@ export function DashboardView({
                       বিক্রি: {formatBDT(item.oldSellingPrice)} → {formatBDT(item.newSellingPrice)}
                     </div>
                     {canViewPurchasePrice && (
-                      <div className="text-slate-500 mt-0.5">
-                        কেনা: {formatBDT(item.oldPurchasePrice)} → {formatBDT(item.newPurchasePrice)}
+                      <div className="text-slate-700 font-semibold mt-0.5">
+                        পাইকারি: {formatBDT(item.oldPurchasePrice)} → {formatBDT(item.newPurchasePrice)}
                       </div>
                     )}
                   </div>

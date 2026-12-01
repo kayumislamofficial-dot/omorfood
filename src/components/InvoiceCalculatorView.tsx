@@ -292,11 +292,11 @@ export function InvoiceCalculatorView({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setIsCustomModalOpen(true)}
-              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+              className="min-h-[44px] px-3.5 sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer active:scale-[0.98] transition-transform"
             >
               <PlusCircle className="w-4 h-4" />
               কাস্টম পণ্য
@@ -304,7 +304,7 @@ export function InvoiceCalculatorView({
             <button
               type="button"
               onClick={() => setIsQuickScanOpen(true)}
-              className="min-h-[44px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+              className="min-h-[44px] px-3.5 sm:px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer active:scale-[0.98] transition-transform"
             >
               <Camera className="w-4 h-4" />
               স্ক্যান
@@ -312,7 +312,7 @@ export function InvoiceCalculatorView({
             <button
               type="button"
               onClick={handleClearAll}
-              className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer active:scale-[0.98] transition-transform"
             >
               <Eraser className="w-4 h-4" />
               সব মুছুন
@@ -321,7 +321,7 @@ export function InvoiceCalculatorView({
               type="button"
               onClick={() => setIsPrintOpen(true)}
               disabled={activeRows.length === 0}
-              className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+              className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer active:scale-[0.98] transition-transform"
             >
               <Printer className="w-4 h-4" />
               প্রিন্ট
@@ -453,7 +453,7 @@ export function InvoiceCalculatorView({
 
                 {/* Editable Unit Price (only affects this invoice) */}
                 <div className="md:col-span-2 flex md:justify-end items-center justify-between gap-2">
-                  <span className="md:hidden text-xs text-slate-500">দর (৳):</span>
+                  <span className="md:hidden text-xs font-semibold text-slate-600">দর (৳):</span>
                   <input
                     type="number"
                     min="0"
@@ -462,23 +462,23 @@ export function InvoiceCalculatorView({
                     value={hasItem ? (row.unitPrice === 0 ? '0' : row.unitPrice) : ''}
                     onChange={(e) => handleEditUnitPrice(row.rowId, e.target.value)}
                     placeholder="—"
-                    className="w-28 md:w-full max-w-[115px] min-h-[38px] px-2.5 rounded-xl border border-slate-300 bg-white text-right text-sm font-bold font-mono-num text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
+                    className="w-32 md:w-full max-w-[115px] min-h-[44px] px-2.5 rounded-xl border border-slate-300 bg-white text-right text-sm font-bold font-mono-num text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
                     aria-label="একক দর"
                   />
                 </div>
 
                 {/* Quantity Controls */}
                 <div className="md:col-span-2 flex items-center justify-between md:justify-center gap-1.5">
-                  <span className="md:hidden text-xs text-slate-500">পরিমাণ:</span>
+                  <span className="md:hidden text-xs font-semibold text-slate-600">পরিমাণ:</span>
                   <div className="inline-flex items-center rounded-xl border border-slate-300 bg-white overflow-hidden">
                     <button
                       type="button"
                       disabled={!hasItem}
                       onClick={() => handleStepQty(row.rowId, -1)}
-                      className="min-w-[34px] min-h-[38px] flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                      className="min-w-[40px] min-h-[44px] flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
                       aria-label="পরিমাণ কমান"
                     >
-                      <Minus className="w-3.5 h-3.5" />
+                      <Minus className="w-4 h-4" />
                     </button>
                     <input
                       type="number"
@@ -487,17 +487,17 @@ export function InvoiceCalculatorView({
                       disabled={!hasItem}
                       value={row.quantity === 0 ? '' : row.quantity}
                       onChange={(e) => handleManualQty(row.rowId, e.target.value)}
-                      className="w-14 text-center text-sm font-bold font-mono-num text-slate-900 focus:outline-none disabled:bg-slate-50"
+                      className="w-14 min-h-[44px] text-center text-sm font-bold font-mono-num text-slate-900 focus:outline-none disabled:bg-slate-50"
                       aria-label="পরিমাণ"
                     />
                     <button
                       type="button"
                       disabled={!hasItem}
                       onClick={() => handleStepQty(row.rowId, 1)}
-                      className="min-w-[34px] min-h-[38px] flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                      className="min-w-[40px] min-h-[44px] flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
                       aria-label="পরিমাণ বাড়ান"
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      <Plus className="w-4 h-4" />
                     </button>
                   </div>
                 </div>

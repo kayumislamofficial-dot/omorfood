@@ -187,6 +187,7 @@ export interface VipMemo {
   driveFileId: string;
   driveFolderId: string;
   driveBackedUpAt: string;
+  lastPrintedAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
   createdBy: string;

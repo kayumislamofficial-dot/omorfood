@@ -144,8 +144,8 @@ export function CustomProductModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white w-full sm:max-w-lg sm:rounded-2xl rounded-t-3xl border border-slate-200 shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-slate-900/55 modal-backdrop-fast flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white w-full sm:max-w-lg sm:rounded-2xl rounded-t-3xl border border-slate-200 shadow-2xl overflow-hidden modal-sheet-fast">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-emerald-50/70">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
@@ -284,8 +284,8 @@ export function CustomProductModal({
                   </div>
                   {canViewProfit && (
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        কেনা দাম (৳)
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        পাইকারি মূল্য (৳)
                       </label>
                       <input
                         type="number"
@@ -294,7 +294,7 @@ export function CustomProductModal({
                         value={purchasePrice}
                         onChange={(e) => setPurchasePrice(e.target.value)}
                         placeholder="০"
-                        className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 text-xs font-mono-num bg-white"
+                        className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 text-xs font-bold font-mono-num bg-white"
                       />
                     </div>
                   )}

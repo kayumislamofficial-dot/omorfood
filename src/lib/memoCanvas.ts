@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import {
-  formatMemoDateOnlyBn,
+  formatMemoDateTimeBn,
   formatNumberBn,
   numberToBengaliWords,
   toBnDigits,
@@ -22,6 +22,7 @@ export interface MemoRenderItem {
 export interface MemoRenderData {
   memoNumber: string;
   dateIso?: string;
+  printedAtIso?: string;
   customerName: string;
   customerAddress: string;
   customerPhone: string;
@@ -145,24 +146,24 @@ export function buildMemoPdfBlob(
     ctx.beginPath();
     ctx.moveTo(78, boxY + 64);
     ctx.lineTo(W - 78, boxY + 64);
-    ctx.moveTo(810, boxY);
-    ctx.lineTo(810, boxY + boxH);
+    ctx.moveTo(730, boxY);
+    ctx.lineTo(730, boxY + boxH);
     ctx.stroke();
 
     ctx.textAlign = 'left';
     ctx.fillStyle = BLUE;
-    ctx.font = '700 23px "Hind Siliguri", sans-serif';
+    ctx.font = '700 22px "Noto Sans Bengali", "Hind Siliguri", sans-serif';
     ctx.fillText('নামঃ', 96, boxY + 41);
     ctx.fillText('ঠিকানাঃ', 96, boxY + 105);
-    ctx.fillText('তারিখঃ', 828, boxY + 41);
-    ctx.fillText('ফোনঃ', 828, boxY + 105);
+    ctx.fillText('সময়ঃ', 748, boxY + 41);
+    ctx.fillText('ফোনঃ', 748, boxY + 105);
 
     ctx.fillStyle = '#0F172A';
-    ctx.font = '600 23px "Hind Siliguri", sans-serif';
+    ctx.font = '600 21px "Noto Sans Bengali", "Hind Siliguri", sans-serif';
     ctx.fillText(data.customerName || 'নগদ ক্রেতা', 175, boxY + 41);
     ctx.fillText(data.customerAddress || '—', 200, boxY + 105);
-    ctx.fillText(formatMemoDateOnlyBn(data.dateIso), 920, boxY + 41);
-    ctx.fillText(data.customerPhone || '—', 920, boxY + 105);
+    ctx.fillText(formatMemoDateTimeBn(data.printedAtIso || data.dateIso), 830, boxY + 41);
+    ctx.fillText(data.customerPhone || '—', 830, boxY + 105);
 
     // Memo Ref line above table
     ctx.textAlign = 'right';
@@ -305,29 +306,19 @@ export function buildMemoPdfBlob(
       });
     }
 
-    // Footer Signature & Motto Row (matching bottom of photo)
-    const footY = H - 102;
+    // Large Centered Footer Motto (Signatures removed)
+    const footY = H - 86;
     ctx.strokeStyle = BLUE;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(88, footY - 28);
-    ctx.lineTo(290, footY - 28);
-    ctx.moveTo(W - 290, footY - 28);
-    ctx.lineTo(W - 88, footY - 28);
+    ctx.moveTo(78, footY - 48);
+    ctx.lineTo(W - 78, footY - 48);
     ctx.stroke();
 
     ctx.fillStyle = BLUE;
-    ctx.font = '700 22px "Hind Siliguri", sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText('ক্রেতার স্বাক্ষর', 115, footY);
-
     ctx.textAlign = 'center';
-    ctx.font = '600 18px "Hind Siliguri", sans-serif';
-    ctx.fillText(cfg.memoFooterMotto, W / 2, footY - 4);
-
-    ctx.textAlign = 'right';
-    ctx.font = '700 22px "Hind Siliguri", sans-serif';
-    ctx.fillText('বিক্রেতার স্বাক্ষর', W - 110, footY);
+    ctx.font = '700 30px "Noto Sans Bengali", "Hind Siliguri", sans-serif';
+    ctx.fillText(cfg.memoFooterMotto, W / 2, footY);
 
     const imgData = canvas.toDataURL('image/jpeg', 0.92);
     if (pageIdx > 0) pdf.addPage();
@@ -380,7 +371,7 @@ export function buildThermalMemoPngBase64(
 
   const drawCenter = (text: string, size: number, bold = true) => {
     ctx.textAlign = 'center';
-    ctx.font = `${bold ? 700 : 500} ${Math.round(size * scale)}px "Hind Siliguri", "Plus Jakarta Sans", sans-serif`;
+    ctx.font = `${bold ? 700 : 500} ${Math.round(size * scale)}px "Noto Sans Bengali", "Hind Siliguri", "Plus Jakarta Sans", sans-serif`;
     ctx.fillText(text, width / 2, y);
     y += Math.round((size + 8) * scale);
   };
@@ -411,10 +402,10 @@ export function buildThermalMemoPngBase64(
   drawRule(false);
 
   ctx.textAlign = 'left';
-  ctx.font = `600 ${Math.round(17 * scale)}px "Hind Siliguri", sans-serif`;
+  ctx.font = `600 ${Math.round(17 * scale)}px "Noto Sans Bengali", "Hind Siliguri", sans-serif`;
   ctx.fillText(`মেমো নং: ${toBnDigits(data.memoNumber)}`, pad, y);
-  ctx.textAlign = 'right';
-  ctx.fillText(`তারিখ: ${formatMemoDateOnlyBn(data.dateIso)}`, width - pad, y);
+  y += Math.round(22 * scale);
+  ctx.fillText(`সময়: ${formatMemoDateTimeBn(data.printedAtIso || data.dateIso)}`, pad, y);
   y += Math.round(24 * scale);
 
   ctx.textAlign = 'left';
@@ -487,17 +478,15 @@ export function buildThermalMemoPngBase64(
     y += Math.round(21 * scale);
   });
 
-  y += 6;
+  y += 8;
   drawRule(true);
 
-  ctx.textAlign = 'left';
-  ctx.font = `600 ${Math.round(16 * scale)}px "Hind Siliguri", sans-serif`;
-  ctx.fillText('ক্রেতার স্বাক্ষর', pad, y + 18);
-  ctx.textAlign = 'right';
-  ctx.fillText('বিক্রেতার স্বাক্ষর', width - pad, y + 18);
-  y += Math.round(42 * scale);
-
-  drawCenter(cfg.memoFooterMotto, 15, false);
+  ctx.font = `700 ${Math.round(20 * scale)}px "Noto Sans Bengali", "Hind Siliguri", sans-serif`;
+  ctx.textAlign = 'center';
+  wrapLines(ctx, cfg.memoFooterMotto, width - pad * 2).forEach((ln) => {
+    ctx.fillText(ln, width / 2, y + 6);
+    y += Math.round(26 * scale);
+  });
 
   const finalCanvas = document.createElement('canvas');
   finalCanvas.width = width;

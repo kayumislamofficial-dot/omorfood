@@ -100,6 +100,29 @@ export function formatMemoDateOnlyBn(ts: unknown): string {
   return toBnDigits(`${dd}/${mm}/${yyyy}`);
 }
 
+export function formatMemoDateTimeBn(ts: unknown): string {
+  let date: Date | null = null;
+  if (ts && typeof ts === 'object' && 'toDate' in ts && typeof (ts as { toDate: () => Date }).toDate === 'function') {
+    date = (ts as { toDate: () => Date }).toDate();
+  } else if (ts instanceof Date) {
+    date = ts;
+  } else if (typeof ts === 'number' || typeof ts === 'string') {
+    const parsed = new Date(ts);
+    if (!Number.isNaN(parsed.getTime())) date = parsed;
+  }
+  const safe = date || new Date();
+  const dd = String(safe.getDate()).padStart(2, '0');
+  const mm = String(safe.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(safe.getFullYear());
+  const h24 = safe.getHours();
+  const ampm = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 || 12;
+  const hh = String(h12).padStart(2, '0');
+  const min = String(safe.getMinutes()).padStart(2, '0');
+  const sec = String(safe.getSeconds()).padStart(2, '0');
+  return `${toBnDigits(`${dd}/${mm}/${yyyy}, ${hh}:${min}:${sec}`)} ${ampm}`;
+}
+
 const BN_NUM_WORDS: Record<number, string> = {
   0: 'শূন্য',
   1: 'এক', 2: 'দুই', 3: 'তিন', 4: 'চার', 5: 'পাঁচ', 6: 'ছয়', 7: 'সাত', 8: 'আট', 9: 'নয়', 10: 'দশ',

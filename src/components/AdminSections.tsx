@@ -4,12 +4,13 @@ import {
   BluetoothConnected,
   CheckCircle2,
   Edit3,
+  Eye,
+  EyeOff,
   FolderTree,
   HardDrive,
   History,
   KeyRound,
   Lock,
-  Mail,
   Phone,
   Plus,
   Printer,
@@ -48,12 +49,10 @@ import { getRoleLabel, STAFF_ROLE_LABELS } from '../lib/permissions';
 import { saveOfflineKey, type PendingStaffMutation } from '../lib/offlineDb';
 import {
   createStaffProfile,
-  deleteAuthorizedEmail,
   deleteCategory,
   deleteStaffProfile,
   generateStaffId,
   normalizeStaffCode,
-  saveAuthorizedEmail,
   saveCategory,
   saveStoreSettings,
   seedStarterCategories,
@@ -62,7 +61,6 @@ import {
 import {
   normalizeStaffRole,
   resolveStoreSettings,
-  type AuthorizedEmail,
   type Category,
   type OwnerCredentialsRecord,
   type PriceHistoryEntry,
@@ -290,7 +288,6 @@ const STAFF_ROLES_ORDER: StaffRole[] = ['viewer', 'editor', 'manager', 'admin'];
 
 export function StaffManager({
   staffList,
-  authorizedEmails,
   currentStaffId,
   isAuthorizedDevice = true,
   isOnline = true,
@@ -299,7 +296,6 @@ export function StaffManager({
   onRetrySyncStaff,
 }: {
   staffList: StaffProfile[];
-  authorizedEmails: AuthorizedEmail[];
   currentStaffId: string;
   isAuthorizedDevice?: boolean;
   isOnline?: boolean;
@@ -313,11 +309,6 @@ export function StaffManager({
   const [editingStaff, setEditingStaff] = useState<StaffProfile | null>(null);
   const [staffMsg, setStaffMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [isSavingStaff, setIsSavingStaff] = useState(false);
-
-  const [emailInput, setEmailInput] = useState('');
-  const [emailLabel, setEmailLabel] = useState('');
-  const [emailRole, setEmailRole] = useState<StaffRole>('editor');
-  const [emailMsg, setEmailMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const canSyncFirestore = isOnline && navigator.onLine && isAuthorizedDevice;
 
@@ -466,32 +457,6 @@ export function StaffManager({
       setStaffMsg({ type: 'ok', text: `"${staff.name}" Firebase থেকে মুছে ফেলা হয়েছে।` });
     } catch (err) {
       setStaffMsg({ type: 'err', text: err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।' });
-    }
-  };
-
-  const handleAddAuthorizedEmail = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setEmailMsg(null);
-    if (!canSyncFirestore) {
-      setEmailMsg({
-        type: 'err',
-        text: 'নতুন Google ইমেইল অনুমোদন করতে অনলাইন ও Google ক্লাউড সংযোগ প্রয়োজন।',
-      });
-      return;
-    }
-    try {
-      await saveAuthorizedEmail({
-        email: emailInput,
-        label: emailLabel,
-        role: emailRole,
-        isActive: true,
-      });
-      setEmailMsg({ type: 'ok', text: 'স্টাফের ডিভাইস ইমেইল অনুমোদিত হয়েছে।' });
-      setEmailInput('');
-      setEmailLabel('');
-      setEmailRole('editor');
-    } catch (err) {
-      setEmailMsg({ type: 'err', text: err instanceof Error ? err.message : 'ইমেইল যোগ করা যায়নি।' });
     }
   };
 
@@ -702,110 +667,6 @@ export function StaffManager({
           )}
         </div>
       </div>
-
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
-        <div className="flex items-center gap-2.5">
-          <Mail className="w-5 h-5 text-blue-700" />
-          <div>
-            <h3 className="text-lg font-bold text-slate-900">অনুমোদিত স্টাফ ফোন / Google অ্যাকাউন্ট</h3>
-            <p className="text-xs text-slate-500">
-              স্টাফরা নিজস্ব ফোনের Google অ্যাকাউন্ট দিয়ে যুক্ত হতে চাইলে এখানে তাদের Gmail ঠিকানা যোগ করুন।
-            </p>
-          </div>
-        </div>
-
-        {emailMsg && (
-          <div
-            className={`rounded-xl px-4 py-2.5 text-xs font-medium border ${
-              emailMsg.type === 'ok'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-red-50 border-red-200 text-red-700'
-            }`}
-          >
-            {emailMsg.text}
-          </div>
-        )}
-
-        <form onSubmit={handleAddAuthorizedEmail} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-          <div className="sm:col-span-5">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">স্টাফের Gmail ঠিকানা *</label>
-            <input
-              type="email"
-              value={emailInput}
-              onChange={(e) => setEmailInput(e.target.value)}
-              placeholder="staff@gmail.com"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-              required
-            />
-          </div>
-          <div className="sm:col-span-3">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">পরিচয় / ডিভাইস *</label>
-            <input
-              type="text"
-              value={emailLabel}
-              onChange={(e) => setEmailLabel(e.target.value)}
-              placeholder="যেমন: কাউন্টার ফোন ২"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-              required
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">অ্যাক্সেস</label>
-            <select
-              value={emailRole}
-              onChange={(e) => setEmailRole(e.target.value as StaffRole)}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm bg-white"
-            >
-              {STAFF_ROLES_ORDER.map((r) => (
-                <option key={r} value={r}>
-                  {STAFF_ROLE_LABELS[r].en}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="sm:col-span-2">
-            <button
-              type="submit"
-              className="w-full min-h-[44px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold cursor-pointer"
-            >
-              যোগ করুন
-            </button>
-          </div>
-        </form>
-
-        {authorizedEmails.length > 0 && (
-          <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-            {authorizedEmails.map((acc) => {
-              const roleMeta = STAFF_ROLE_LABELS[normalizeStaffRole(acc.role)];
-              return (
-                <div key={acc.id} className="px-4 py-3 flex items-center justify-between gap-3 text-sm">
-                  <div>
-                    <div className="font-semibold text-slate-900">{acc.label}</div>
-                    <div className="text-xs text-slate-500 font-mono-num">
-                      {acc.email} · {roleMeta.en} ({roleMeta.bn}) ·{' '}
-                      {acc.isActive ? 'সক্রিয়' : 'বন্ধ'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!canSyncFirestore) {
-                        setEmailMsg({ type: 'err', text: 'অফলাইনে ইমেইল অপসারণ করা যাবে না।' });
-                        return;
-                      }
-                      void deleteAuthorizedEmail(acc.email);
-                    }}
-                    className="p-2 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
-                    title="অপসারণ করুন"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
     </div>
   );
 }
@@ -872,13 +733,11 @@ export function PriceHistoryView({
         </div>
         {canViewPurchasePrice && (
           <div className="bg-white rounded-2xl border border-slate-200 p-4">
-            <div className="text-xs font-semibold text-slate-500">স্টক আনুমানিক লাভ</div>
-            <div className="text-xl font-bold text-emerald-700 font-mono-num mt-1">
-              {formatBDT(stockedRetailValue - stockedCostValue)}
+            <div className="text-xs font-semibold text-slate-500">স্টক পাইকারি মূল্য</div>
+            <div className="text-xl font-bold text-slate-900 font-mono-num mt-1">
+              {formatBDT(stockedCostValue)}
             </div>
-            <div className="text-[11px] text-slate-400 mt-0.5">
-              কেনা মূল্য: {formatBDT(stockedCostValue)}
-            </div>
+            <div className="text-[11px] text-slate-400 mt-0.5">স্টক ট্র্যাকিং চালু পণ্যের মোট</div>
           </div>
         )}
       </div>
@@ -890,7 +749,7 @@ export function PriceHistoryView({
             <div>
               <h2 className="text-xl font-bold text-slate-900">রিপোর্ট ও মূল্য পরিবর্তনের ইতিহাস</h2>
               <p className="text-xs text-slate-500">
-                কে কখন কোন পণ্যের কেনা বা বিক্রির দাম পরিবর্তন করেছেন তার স্থায়ী রেকর্ড
+                কে কখন কোন পণ্যের পাইকারি বা বিক্রির দাম পরিবর্তন করেছেন তার স্থায়ী রেকর্ড
               </p>
             </div>
           </div>
@@ -926,8 +785,8 @@ export function PriceHistoryView({
                   বিক্রির দাম: {formatBDT(item.oldSellingPrice)} → {formatBDT(item.newSellingPrice)}
                 </div>
                 {canViewPurchasePrice && (
-                  <div className="text-xs text-slate-600">
-                    কেনা দাম: {formatBDT(item.oldPurchasePrice)} → {formatBDT(item.newPurchasePrice)}
+                  <div className="text-xs font-bold text-slate-700">
+                    পাইকারি মূল্য: {formatBDT(item.oldPurchasePrice)} → {formatBDT(item.newPurchasePrice)}
                   </div>
                 )}
               </div>
@@ -998,6 +857,7 @@ export function SettingsView({
   );
   const [ownerNewPass, setOwnerNewPass] = useState('');
   const [ownerConfirmPass, setOwnerConfirmPass] = useState('');
+  const [showOwnerPasswords, setShowOwnerPasswords] = useState(false);
   const [ownerAuthMsg, setOwnerAuthMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
@@ -1601,10 +1461,10 @@ export function SettingsView({
                 <Shield className="w-5 h-5 text-blue-700 mt-0.5 shrink-0" />
                 <div>
                   <span className="text-sm font-bold text-slate-900 block">
-                    ভিউয়ার ও এডিটর থেকে কেনা দাম ও লাভ লুকানো রাখুন
+                    ভিউয়ার ও এডিটর থেকে পাইকারি মূল্য লুকানো রাখুন
                   </span>
                   <span className="text-xs text-slate-600 mt-0.5 block">
-                    Viewer এবং Editor ভূমিকায় থাকা স্টাফরা পণ্যের কেনা দাম ও লাভের হিসাব দেখতে পারবে না (শুধুমাত্র Manager, Admin ও Owner দেখতে পারবেন)।
+                    Viewer এবং Editor ভূমিকায় থাকা স্টাফরা পণ্যের পাইকারি মূল্য দেখতে পারবে না (শুধুমাত্র Manager, Admin ও Owner দেখতে পারবেন)।
                   </span>
                 </div>
               </div>
@@ -1651,7 +1511,7 @@ export function SettingsView({
                 disabled={isTestingDrive}
                 className="min-h-[42px] px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold shrink-0 cursor-pointer"
               >
-                অ্যাকাউন্ট বদলান
+                Drive অ্যাকাউন্ট পরিবর্তন
               </button>
             </div>
             {driveTestMsg && (
@@ -1980,16 +1840,26 @@ export function SettingsView({
           onSubmit={handleUpdateMasterPassword}
           className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4"
         >
-          <div className="flex items-center gap-2.5">
-            <Lock className="w-5 h-5 text-slate-900" />
-            <div>
-              <h3 className="text-lg font-bold text-slate-900">
-                মাস্টার ওনার ইউজারনেম ও পাসওয়ার্ড পরিবর্তন (Owner Only)
-              </h3>
-              <p className="text-xs text-slate-500">
-                Administration লগইনের Username এবং Password এখান থেকে পরিবর্তন করতে পারবেন। স্টাফ বা Admin এই অংশ দেখতে পারবে না।
-              </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <Lock className="w-5 h-5 text-slate-900" />
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  মাস্টার ওনার ইউজারনেম ও পাসওয়ার্ড পরিবর্তন (Owner Only)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Administration লগইনের Username এবং Password এখান থেকে পরিবর্তন করতে পারবেন। স্টাফ বা Admin এই অংশ দেখতে পারবে না।
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => setShowOwnerPasswords((v) => !v)}
+              className="min-h-[36px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {showOwnerPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              {showOwnerPasswords ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+            </button>
           </div>
 
           {ownerAuthMsg && (
@@ -2010,11 +1880,11 @@ export function SettingsView({
                 বর্তমান পাসওয়ার্ড *
               </label>
               <input
-                type="password"
+                type={showOwnerPasswords ? 'text' : 'password'}
                 value={ownerCurrentPass}
                 onChange={(e) => setOwnerCurrentPass(e.target.value)}
                 placeholder="বর্তমান পাসওয়ার্ড লিখুন"
-                className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-slate-900"
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-slate-900"
                 required
               />
             </div>
@@ -2027,7 +1897,7 @@ export function SettingsView({
                 value={ownerNewUsername}
                 onChange={(e) => setOwnerNewUsername(e.target.value)}
                 placeholder="sujon366"
-                className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-slate-900"
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-slate-900"
                 required
               />
             </div>
@@ -2036,11 +1906,11 @@ export function SettingsView({
                 নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর) *
               </label>
               <input
-                type="password"
+                type={showOwnerPasswords ? 'text' : 'password'}
                 value={ownerNewPass}
                 onChange={(e) => setOwnerNewPass(e.target.value)}
                 placeholder="নতুন পাসওয়ার্ড"
-                className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-slate-900"
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-slate-900"
                 required
               />
             </div>
@@ -2049,11 +1919,11 @@ export function SettingsView({
                 নতুন পাসওয়ার্ড নিশ্চিত করুন *
               </label>
               <input
-                type="password"
+                type={showOwnerPasswords ? 'text' : 'password'}
                 value={ownerConfirmPass}
                 onChange={(e) => setOwnerConfirmPass(e.target.value)}
                 placeholder="আবার লিখুন"
-                className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-slate-900"
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-slate-900"
                 required
               />
             </div>
